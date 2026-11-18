@@ -117,3 +117,28 @@ def test_results_round_trip_through_json(
     res, notes = results
     payload = {"results": res, "not_implemented": notes}
     assert json.loads(json.dumps(payload)) == payload
+
+
+class _KeyRecorder:
+    """Records which batch entries an ordinary (non-privileged) predictor is handed."""
+
+    name = "key_recorder"
+
+    def __init__(self) -> None:
+        self.seen: set[str] = set()
+
+    def predict_states(self, batch, start: int, n_steps: int) -> np.ndarray:
+        self.seen |= set(batch)
+        return np.zeros((len(batch["obs"]), n_steps, batch["obs"].shape[2], 4))
+
+
+def test_ordinary_predictors_never_receive_labels(tmp_path) -> None:
+    from curio.data.reader import load_split
+    from curio.data.writer import generate_split
+    from curio.eval.runner import LABEL_KEYS, evaluate_predictor
+
+    generate_split("test_id", 4, 0, tmp_path)
+    recorder = _KeyRecorder()
+    evaluate_predictor(recorder, load_split(tmp_path, "test_id"))
+    assert {"obs", "mask", "statics", "action"} <= recorder.seen
+    assert not (recorder.seen & LABEL_KEYS)

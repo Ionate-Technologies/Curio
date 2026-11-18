@@ -69,6 +69,15 @@ def _states(obs: np.ndarray) -> np.ndarray:
     return np.asarray(obs[..., :STATE_DIM], dtype=np.float64)
 
 
+LABEL_KEYS: frozenset[str] = frozenset(
+    {"hidden", "contacts", "scene_seed", "preset", "split", "base_seed"}
+)
+"""Batch entries withheld from ordinary predictors. `hidden` is the label itself, `contacts` is
+engine ground truth, and the seed/preset entries can regenerate the hidden values. Stripping
+them here means a learned model cannot read the answers by accident and still score well: only
+a predictor that declares `privileged = True` (the oracle) receives them."""
+
+
 def evaluate_predictor(
     predictor: TrajectoryPredictor,
     data: Mapping[str, Any],
@@ -100,7 +109,9 @@ def evaluate_predictor(
     one_pred: list[np.ndarray] = []  # each [B, S1, MAX_OBJ, 4]
     roll_pred: list[np.ndarray] = []  # each [B, SR, max_h, MAX_OBJ, 4]
     full_pred: list[np.ndarray] = []  # each [B, T-1, MAX_OBJ, 4]
-    for batch in iter_batches(dict(data), batch_size):
+    privileged = bool(getattr(predictor, "privileged", False))
+    for raw in iter_batches(dict(data), batch_size):
+        batch = raw if privileged else {k: v for k, v in raw.items() if k not in LABEL_KEYS}
         full = np.asarray(predictor.predict_states(batch, 0, full_steps), dtype=np.float64)
         full_pred.append(full)
         one_pred.append(

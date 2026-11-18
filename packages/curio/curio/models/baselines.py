@@ -148,6 +148,8 @@ class Oracle:
     """
 
     name: str = "oracle"
+    privileged: bool = True
+    """Opts in to the label entries (seed, preset) that the eval runner hides from models."""
 
     def predict_trajectory(
         self, scene_seed: int, preset: str, action: np.ndarray, n_frames: int = T
@@ -247,6 +249,7 @@ class FittedEngine:
     """
 
     name: str = "fitted_engine"
+    # Not privileged: it must fit hidden properties from observations, never read them.
 
     def fit(self, experiments: list[dict[str, np.ndarray]]) -> np.ndarray:
         """Fitted hidden properties [MAX_OBJ, 3] (mass, friction, elasticity), zero-padded."""
