@@ -3,8 +3,9 @@
 Without baselines a world-model number means nothing. `ConstantVelocity` is the floor: it knows
 no physics at all, so any model that cannot beat it has learned nothing. `Oracle` is the
 ceiling: the true engine with the true hidden properties, so its error is the irreducible
-(storage-rounding) error of the dataset itself. `FittedEngine` (Milestone 2) sits in between:
-the true engine with hidden properties *inferred* from experiments.
+(storage-rounding) error of the dataset itself. `FittedEngine` (in `curio.models.fitted_engine`,
+re-exported here) sits in between: the true engine with hidden properties *inferred* from
+experiments.
 
 State convention
 ----------------
@@ -224,36 +225,11 @@ def scene_from_observation(
     return Scene(seed=seed, objects=objects, statics=static_specs, gravity=gravity)
 
 
-class FittedEngine:
-    """STUB (Milestone 2): the true engine with hidden properties fitted from experiments.
+def __getattr__(name: str) -> Any:
+    """Lazy re-export: `FittedEngine` lives in `curio.models.fitted_engine`, which imports this
+    module, so a plain import here would be circular."""
+    if name == "FittedEngine":
+        from curio.models.fitted_engine import FittedEngine
 
-    WHY it matters: this is the strong baseline a learned world model must justify itself
-    against. If system identification with the real simulator already predicts well, a learned
-    model needs to be better, cheaper or more general to be worth it. It also tells us which
-    properties are identifiable from which experiments (e.g. elasticity is unobservable from an
-    experiment with no bounce; friction from one with no sliding), which is what an active
-    learner should be choosing experiments to reveal.
-
-    TODO(Milestone 2):
-    - `fit(experiments)`: all experiments come from ONE scene (same objects/statics, different
-      actions). For each object search mass/friction/elasticity (grid search first, CMA-ES if
-      the grid is too coarse), minimising the trajectory error of
-      `simulate(scene_from_observation(obs[0], ..., hidden=candidate), None)` against each
-      observed experiment. Objects interact, so either fit jointly or coordinate-descend over
-      objects. Search bounds must span train AND OOD ranges (mass 0.5..5, friction 0.1..1,
-      elasticity 0.1..0.95), otherwise OOD scenes are unfittable by construction rather than by
-      lack of evidence. Mass is only identifiable relative to other objects (or via the known
-      impulse magnitude), so the error should include the action's object.
-    - `predict_states(batch, start, n_steps)`: fit per scene, then replay from frame 0 with the
-      fitted properties (same reason as `Oracle`: replays from t=0 are the faithful ones).
-    """
-
-    name: str = "fitted_engine"
-    # Not privileged: it must fit hidden properties from observations, never read them.
-
-    def fit(self, experiments: list[dict[str, np.ndarray]]) -> np.ndarray:
-        """Fitted hidden properties [MAX_OBJ, 3] (mass, friction, elasticity), zero-padded."""
-        raise NotImplementedError("FittedEngine.fit is Milestone 2")
-
-    def predict_states(self, batch: Batch, start: int, n_steps: int) -> np.ndarray:
-        raise NotImplementedError("FittedEngine.predict_states is Milestone 2")
+        return FittedEngine
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -168,11 +168,12 @@ def test_scene_from_observation_is_exact_without_contacts() -> None:
     np.testing.assert_array_equal(simulate(scene, None, n_frames=20).obs, tr.obs)
 
 
-def test_fitted_engine_is_a_stub() -> None:
+def test_fitted_engine_needs_a_scene_to_fit() -> None:
+    """Re-exported from `curio.models.fitted_engine`; without fitted experiments it raises
+    NotImplementedError so the eval runner shows it as pending (see test_fitted_engine.py)."""
     batch = _batch(_default_trajs(n_frames=10), "train")
     engine = FittedEngine()
     assert engine.name == "fitted_engine"
-    with pytest.raises(NotImplementedError):
-        engine.fit([batch])
+    assert not getattr(engine, "privileged", False)
     with pytest.raises(NotImplementedError):
         engine.predict_states(batch, 0, 5)
