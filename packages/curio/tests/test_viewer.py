@@ -121,6 +121,64 @@ def test_load_overlay_rejects_missing_key_and_nan(tmp_path: Path) -> None:
         viewer.load_overlay(path)
 
 
+def _drive_viewer(traj: Trajectory, keys: list[int], monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Run the real `run_viewer` loop headlessly, one scripted KEYDOWN per rendered frame.
+
+    `render` is replaced by a recorder that notes the frame index it was asked to draw and then
+    posts the next key, so each key is handled in its own loop iteration exactly as if typed.
+    Returns the frame shown after each key (index 0 is the initial frame). The loop finishes
+    the iteration in which the quit key arrives (one last render), so a well-behaved run renders
+    exactly len(keys) + 1 times; if the viewer keeps going, the recorder raises instead of
+    letting the loop spin forever.
+    """
+    shown: list[int] = []
+    script = iter(keys)
+
+    def fake_render(_surface: pygame.Surface, _traj: Trajectory, t: int, **_kw: object) -> None:
+        shown.append(t)
+        if len(shown) > len(keys) + 1:
+            raise AssertionError(f"viewer did not quit after the scripted keys: {shown}")
+        key = next(script, None)
+        if key is not None:
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+
+    monkeypatch.setattr(viewer, "render", fake_render)
+    viewer.run_viewer(traj)
+    assert len(shown) == len(keys) + 1, f"viewer quit early or late: {shown}"
+    return shown[:-1]  # drop the final render of the quitting iteration
+
+
+def test_viewer_keys_step_clamp_reset_quit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    traj = simulate_seed(3, "train")
+    traj = replace(traj, obs=traj.obs[:12])  # 12 frames: last index 11, so +-10 clamps
+    k = pygame
+    keys = [
+        k.K_LEFT,  # clamp at 0
+        k.K_RIGHT,
+        k.K_RIGHT,
+        k.K_LEFT,
+        k.K_UP,  # 1 + 10 = 11
+        k.K_RIGHT,  # clamp at 11
+        k.K_DOWN,  # 11 - 10 = 1
+        k.K_UP,
+        k.K_UP,  # clamp at 11
+        k.K_HOME,
+        k.K_UP,
+        k.K_r,  # R also resets
+        k.K_DOWN,  # clamp at 0
+        k.K_q,
+    ]
+    shown = _drive_viewer(traj, keys, monkeypatch)
+    assert shown == [0, 0, 1, 2, 1, 11, 11, 1, 11, 11, 0, 10, 0, 0]
+
+
+def test_viewer_escape_quits(monkeypatch: pytest.MonkeyPatch) -> None:
+    shown = _drive_viewer(simulate_seed(3, "train"), [pygame.K_RIGHT, pygame.K_ESCAPE], monkeypatch)
+    assert shown == [0, 1]
+
+
 def test_import_env_does_not_import_pygame_viewer() -> None:
     import subprocess
     import sys
