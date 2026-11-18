@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from curio.data.reader import iter_batches, load_shard, load_split
-from curio.data.splits import SPLITS, scene_seed_for
-from curio.data.writer import ROW_SCHEMA, generate_split
+from curio.data.splits import MULTI_SPLITS, SPLITS, scene_seed_for
+from curio.data.writer import OPTIONAL_META_KEYS, ROW_SCHEMA, generate_split
 from curio.env import RANGES, Action, generate_scene, simulate
 from curio.env.scene import DT, RECORD_EVERY, T
 from curio.utils.config import load_config
@@ -86,6 +86,47 @@ def test_regenerating_smaller_removes_stale_shards(tmp_path: Path) -> None:
     assert len(load_split(tmp_path, "val")["scene_seed"]) == 1
 
 
+def test_old_format_shards_without_new_metadata_still_load(tmp_path: Path) -> None:
+    """Shards written before `kind`/`n_total` existed (e.g. a dataset generated with the old
+    writer) must load exactly as before."""
+    generate_split("val", N_SMALL, SEED, tmp_path / "new", shard_size=2)
+    new = load_split(tmp_path / "new", "val")
+    old_dir = tmp_path / "old" / "val"
+    old_dir.mkdir(parents=True)
+    for path in sorted((tmp_path / "new" / "val").glob("shard_*.npz")):
+        raw = load_shard(path)
+        assert int(raw["n_total"]) == N_SMALL and str(raw["kind"]) == "single"
+        legacy = {k: v for k, v in raw.items() if k not in OPTIONAL_META_KEYS}
+        np.savez_compressed(old_dir / path.name, **legacy)
+    old = load_split(tmp_path / "old", "val")
+    _arrays_equal(new, old)
+    assert set(old) == set(new)
+    assert "n_total" not in load_shard(old_dir / "shard_00000.npz")
+
+
+@pytest.mark.parametrize("victim", ["shard_00001.npz", "shard_00002.npz"])
+def test_partial_split_is_rejected(tmp_path: Path, victim: str) -> None:
+    """A missing shard (interrupted run, lost file) must fail loudly, not load short."""
+    generate_split("val", N_SMALL, SEED, tmp_path, shard_size=2)
+    (tmp_path / "val" / victim).unlink()
+    with pytest.raises(ValueError, match="incomplete split.*n_total=5"):
+        load_split(tmp_path, "val")
+
+
+def test_mixed_n_total_is_rejected(tmp_path: Path) -> None:
+    generate_split("val", N_SMALL, SEED, tmp_path, shard_size=2)
+    path = tmp_path / "val" / "shard_00000.npz"
+    raw = load_shard(path)
+    np.savez_compressed(path, **{k: v for k, v in raw.items() if k != "n_total"})
+    with pytest.raises(ValueError, match="n_total"):
+        load_split(tmp_path, "val")
+
+
+def test_single_reader_rejects_multi_split(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="load_multi_split"):
+        load_split(tmp_path, "multi_val")
+
+
 def test_split_seeds_disjoint() -> None:
     seeds = {
         name: {scene_seed_for(0, name, i) for i in range(2000)}
@@ -135,10 +176,13 @@ def test_ood_yaml_matches_code() -> None:
         assert entry["preset"] == preset, name
         code_ranges = {k: list(v) for k, v in asdict(RANGES[preset]).items()}
         assert entry["ranges"] == code_ranges, name
+    multi = load_config(REPO / "configs" / "ood_splits.yaml")["multi_splits"]
+    assert multi == {name: spec.preset for name, spec in MULTI_SPLITS.items()}
 
 
 def test_data_default_yaml_matches_code() -> None:
     cfg = load_config(REPO / "configs" / "data_default.yaml")
     assert cfg["n_train"] == 2000 and cfg["eval_fraction"] == 0.1
+    assert cfg["n_experiments"] == 1  # the default invocation stays single-experiment
     sim = cfg["simulator"]
     assert sim["T"] == T and sim["dt"] == DT and sim["record_every"] == RECORD_EVERY

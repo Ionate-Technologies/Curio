@@ -6,6 +6,7 @@ n_train: 2000          # train experiments when generating --split all
 eval_fraction: 0.1     # every other split gets max(1, round(n_train * eval_fraction))
 shard_size: 1000       # experiments per .npz shard
 base_seed: 0           # root of all scene seeds: derive_seed(base_seed, split_name, index)
+n_experiments: 1       # experiments per scene; > 1 (or a multi_* split) uses data_multi.yaml
 
 # Provenance only (not read by the generator): the simulator constants these datasets were
 # produced with. A test checks they match curio/env/scene.py.

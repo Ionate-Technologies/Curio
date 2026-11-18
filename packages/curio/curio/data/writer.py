@@ -16,6 +16,13 @@ Shard keys (see `ROW_SCHEMA` / `META_KEYS`):
     static_mask  bool    [N, MAX_STATIC]
     preset, split        0-d unicode arrays
     base_seed            0-d int64
+    kind                 0-d unicode "single"   (new shards only, see OPTIONAL_META_KEYS)
+    n_total              0-d int64              rows in the whole split (new shards only)
+
+Partial-run safety: shards of a split are written one by one, so a crash midway would leave a
+prefix of the split on disk that loads without complaint. Every new shard therefore records
+`n_total`, and the readers reject a split whose rows do not add up to it. Shards written before
+`n_total` existed lack the key and are still accepted, so existing datasets stay loadable.
 """
 
 from __future__ import annotations
@@ -49,6 +56,14 @@ ROW_SCHEMA: dict[str, tuple[tuple[int, ...], type[np.generic]]] = {
 META_KEYS: tuple[str, ...] = ("preset", "split", "base_seed")
 """0-d arrays describing the whole shard (provenance, not per-row data)."""
 
+OPTIONAL_META_KEYS: tuple[str, ...] = ("kind", "n_total")
+"""0-d metadata written by current writers but absent from older shards, so readers accept a
+shard without them. `kind` tells single from multi-experiment shards; `n_total` is the split's
+row count, used to detect a partially written split."""
+
+KIND_SINGLE = "single"
+KIND_MULTI = "multi"
+
 SHARD_PATTERN = "shard_{:05d}.npz"
 
 
@@ -79,26 +94,51 @@ def _run(job: tuple[int, str]) -> Trajectory:
     return generate_experiment(*job)
 
 
+def shard_meta(
+    split: str, preset: str, base_seed: int, kind: str, n_total: int
+) -> dict[str, np.ndarray]:
+    """0-d metadata arrays shared by single and multi-experiment shards."""
+    return {
+        "preset": np.array(preset),
+        "split": np.array(split),
+        "base_seed": np.array(base_seed, dtype=np.int64),
+        "kind": np.array(kind),
+        "n_total": np.array(n_total, dtype=np.int64),
+    }
+
+
 def _stack(
-    trajs: list[Trajectory], split: str, preset: str, base_seed: int
+    trajs: list[Trajectory], split: str, preset: str, base_seed: int, n_total: int
 ) -> dict[str, np.ndarray]:
     """Turn trajectories into shard arrays with the schema's dtypes."""
     arrays: dict[str, np.ndarray] = {
         key: np.stack([np.asarray(getattr(tr, key)) for tr in trajs]).astype(dtype)
         for key, (_shape, dtype) in ROW_SCHEMA.items()
     }
-    arrays["preset"] = np.array(preset)
-    arrays["split"] = np.array(split)
-    arrays["base_seed"] = np.array(base_seed, dtype=np.int64)
+    arrays.update(shard_meta(split, preset, base_seed, KIND_SINGLE, n_total))
     return arrays
 
 
-def _write_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
+def write_npz(path: Path, arrays: dict[str, np.ndarray]) -> None:
     """Write via a temp file + rename so an interrupted run never leaves a truncated shard."""
     tmp = path.with_name(path.name + ".tmp")
     with tmp.open("wb") as f:
         np.savez_compressed(f, **arrays)
     os.replace(tmp, path)
+
+
+def prepare_split_dir(out_dir: str | Path, split: str) -> Path:
+    """Create `<out_dir>/<split>` and remove old shards (and stray temp files) from it.
+
+    A smaller re-run must not leave stale shards behind that a loader would concatenate; and
+    if this run then crashes, the shards it did write carry `n_total`, so the partial split is
+    rejected on load instead of being silently short.
+    """
+    split_dir = Path(out_dir) / split
+    split_dir.mkdir(parents=True, exist_ok=True)
+    for old in [*split_dir.glob("shard_*.npz"), *split_dir.glob("shard_*.npz.tmp")]:
+        old.unlink()
+    return split_dir
 
 
 def _shard_jobs(
@@ -123,16 +163,14 @@ def generate_split(
     Existing shards in `<out_dir>/<split>` are removed first so a smaller re-run cannot leave
     stale shards behind that `load_split` would silently concatenate. With `workers > 1`, an
     order-preserving `Pool.map` is used, so the output does not depend on the worker count.
+    Every shard records `n_total = n`, so a run that dies midway is detected on load.
     """
     if n < 1:
         raise ValueError(f"n must be >= 1, got {n}")
     if shard_size < 1:
         raise ValueError(f"shard_size must be >= 1, got {shard_size}")
     preset = get_split(split).preset
-    split_dir = Path(out_dir) / split
-    split_dir.mkdir(parents=True, exist_ok=True)
-    for old in split_dir.glob("shard_*.npz"):
-        old.unlink()
+    split_dir = prepare_split_dir(out_dir, split)
 
     pool = multiprocessing.Pool(workers) if workers > 1 else None
     paths: list[Path] = []
@@ -143,7 +181,7 @@ def generate_split(
             else:
                 trajs = [_run(job) for job in jobs]
             path = split_dir / SHARD_PATTERN.format(k)
-            _write_npz(path, _stack(trajs, split, preset, base_seed))
+            write_npz(path, _stack(trajs, split, preset, base_seed, n))
             paths.append(path)
     finally:
         if pool is not None:

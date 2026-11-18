@@ -48,3 +48,15 @@ splits:
     ranges:
       <<: *train_ranges
       n_objects: [5, 6]
+
+# Multi-experiment ("scene-set") splits: same presets/ranges as their single twin above, but
+# their own seed namespace (the multi split name), so no multi scene is ever in a single split.
+# Source of truth: curio/data/splits.py (MULTI_SPLITS); a test checks this list.
+multi_splits:
+  multi_train: train
+  multi_val: train
+  multi_test_id: train
+  multi_test_ood_mass: ood_mass
+  multi_test_ood_friction: ood_friction
+  multi_test_ood_elasticity: ood_elasticity
+  multi_test_ood_objects: ood_objects

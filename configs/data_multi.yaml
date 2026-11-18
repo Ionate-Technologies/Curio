@@ -1,0 +1,16 @@
+# Defaults for multi-experiment ("scene-set") splits: several experiments on the SAME scene,
+# each starting from the same initial state with a different impulse (curio/data/multi.py).
+# scripts/generate_data.py uses this file when a multi_* split, --split multi_all/multi_test,
+# or --experiments > 1 is requested. CLI flags override these.
+#
+# Active-learning test bed (Milestone 5): 500 fresh scenes x 16 experiments per test split,
+# 10 experiments form the agent's maximum budget and 6 are held out for scoring:
+#   uv run python scripts/generate_data.py --split multi_test --workers 8
+
+n_train_scenes: 5000   # multi_train scenes for --split multi_all
+eval_fraction: 0.1     # every other multi split gets max(1, round(n_train_scenes * eval_fraction))
+n_experiments: 16      # 10 budget + 6 held-out; any prefix is itself a valid smaller row
+budget: 10             # documentation for consumers: experiments [0, budget) are the budget,
+held_out: 6            #   [budget, budget + held_out) the held-out set (not read by the writer)
+shard_size: 100        # scenes per .npz shard (~16x the size of a single-experiment row)
+base_seed: 0           # scene seeds: derive_seed(base_seed, multi_split_name, index)
