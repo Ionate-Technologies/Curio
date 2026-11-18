@@ -114,8 +114,13 @@ def rollout_states(
     n_steps: int,
     mask: torch.Tensor | None = None,
     static_mask: torch.Tensor | None = None,
+    z: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Autoregressive torch rollout: predicted states [B, n_steps, MAX_OBJ, STATE_DIM].
+
+    `z` [B, MAX_OBJ, z_dim] (Milestone 4) is passed as `model(..., z=z)` at every step: it is a
+    per-object constant over the rollout (hidden properties do not change). With `z=None` the
+    model is called without it, so models that take no `z` (the MLP) keep working.
 
     The torch twin of `curio.models.baselines.rollout_deltas`, with the same conventions so a
     model trained through it is evaluated on exactly the inputs it was trained on: each
@@ -132,7 +137,11 @@ def rollout_states(
     hist = obs_history
     states: list[torch.Tensor] = []
     for _ in range(n_steps):
-        delta = check_delta_shape(model(hist, statics, action, keep, static_mask), b)
+        if z is None:
+            raw = model(hist, statics, action, keep, static_mask)
+        else:
+            raw = model(hist, statics, action, keep, static_mask, z=z)  # type: ignore[call-arg]
+        delta = check_delta_shape(raw, b)
         delta = torch.where(keep[..., None], delta, torch.zeros_like(delta))
         last = hist[:, -1]
         nxt_state = last[..., :STATE_DIM] + delta

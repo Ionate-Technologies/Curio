@@ -79,6 +79,7 @@ VAL_ONE_STEP_STARTS: tuple[int, ...] = tuple(range(0, 100, 10))
 VAL_ROLLOUT_STARTS: tuple[int, ...] = (0, 25, 49)
 MODEL_REGISTRY: dict[str, str] = {
     "mlp": "curio.models.mlp.MLPDynamics",
+    "graph": "curio.models.graph_dynamics.GraphDynamics",
 }
 """Short names usable as `model.class` in a config; any `curio.models.*` dotted path also works."""
 
@@ -242,16 +243,22 @@ def corrected_delta_target(noisy_history: torch.Tensor, future: torch.Tensor) ->
 
 
 def multistep_loss(
-    model: nn.Module, batch: WindowBatch, delta_std: torch.Tensor, k: int
+    model: nn.Module,
+    batch: WindowBatch,
+    delta_std: torch.Tensor,
+    k: int,
+    z: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Mean over k unrolled steps of the masked, delta-std-normalised squared state error.
 
     Padded slots never contribute (they are excluded from the mean and the model's output is
     zero there anyway). For k = 1 this equals the normalised-delta MSE against
-    `corrected_delta_target`.
+    `corrected_delta_target`. `z` [B, MAX_OBJ, z_dim] is forwarded to every rollout step for
+    latent-conditioned models (Milestone 4: a context encoder computes it per batch row, and
+    its gradient flows back through this loss).
     """
     pred = rollout_states(
-        model, batch.history, batch.statics, batch.action, k, batch.mask, batch.static_mask
+        model, batch.history, batch.statics, batch.action, k, batch.mask, batch.static_mask, z
     )
     err = (pred - batch.future[:, :k]) / delta_std
     m = batch.mask[:, None, :, None].to(err.dtype).expand_as(err)

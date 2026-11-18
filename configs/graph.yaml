@@ -1,0 +1,44 @@
+# Graph dynamics model (Milestone 3). Train with:
+#   uv run python scripts/train.py --config configs/graph.yaml --out runs/graph --seed 0
+# Same schema, data, features, noise, multi-step loss and trainer as configs/mlp.yaml, so a
+# comparison with the MLP measures the architecture. Pilot results behind each choice are in
+# the comments (pilots: 1500 steps, 20k train rows, 300 val rows, 4 threads each).
+name: graph
+
+model:
+  class: graph
+  hidden_dim: 128
+  n_message_passing: 3  # pilot val roll_mean: 3 rounds 14.96, 2 rounds 15.17 (~20% faster)
+  radius: 60.0        # px of SURFACE gap; max pair closing speed ~25 px/frame + 2 box corners
+  z_dim: 0            # no latent yet; Milestone 4 sets this to the context encoder's z size
+  history: 2          # as the MLP ablation found
+  use_angle: true     # pilot: frozen sin/cos(4a), w helped here (roll_mean 14.96 vs 15.27 off)
+  use_action: true
+
+data:
+  dir: data
+  train_split: train
+  val_split: val
+  max_train_n: null
+  max_val_n: null
+
+train:
+  batch_size: 256
+  lr: 1.0e-3
+  min_lr_ratio: 0.01
+  weight_decay: 1.0e-4
+  warmup_steps: 500
+  max_steps: 12000    # ~5.5 steps/s on 8 shared CPU threads: the 25 min cap ends it near 8k
+  max_minutes: 25
+  grad_clip: 1.0
+  noise_pos: 0.5      # px on x, y
+  noise_vel: 5.0      # px/s on vx, vy (pilot: doubling both noises was worse, 16.82 vs 14.96)
+  rollout_k: 4
+  curriculum_steps: 3000
+  eval_every: 1000
+  log_every: 200
+  val_n: 1000
+  val_horizon: 50
+  seed: 0
+  num_threads: 8
+  stats_rows: 4000
