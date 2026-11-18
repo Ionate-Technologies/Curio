@@ -10,8 +10,11 @@ and small enough to run on a laptop CPU. Curio is an open research project by
 [Ionate Technologies](https://ionatetechnologies.com).
 
 **Status:** Milestone 1 is done: the physics playground, the dataset generator and the reference
-baselines (constant velocity and oracle), with the evaluation script. There are no learned models
-yet. Later milestones exist only as typed interface stubs that raise `NotImplementedError`.
+baselines (constant velocity and oracle), with the evaluation script. Milestone 2 is in progress:
+the shared training infrastructure (`curio/train/`: features, normalisation, noise injection,
+multi-step loss, checkpoints) and the MLP baseline are in, and checkpoints are scored by
+`scripts/eval.py --checkpoint`. Later milestones exist only as typed interface stubs that raise
+`NotImplementedError`.
 
 ## Quickstart
 
@@ -31,6 +34,11 @@ uv run python scripts/generate_data.py --n 50000 --workers 8
 uv run python scripts/eval.py
 uv run python scripts/eval.py --split all --json results/baselines.json --markdown
 
+# Train the MLP baseline on the full dataset (CPU, <= 8 threads, ~20 min cap in the config),
+# then add its row to every table (--checkpoint is repeatable)
+uv run python scripts/train.py --config configs/mlp.yaml --out runs/mlp --seed 0
+uv run python scripts/eval.py --split all --checkpoint runs/mlp/best.pt
+
 # Look at a scene
 uv run python scripts/view_scene.py --seed 3
 uv run python scripts/view_scene.py --seed 3 --overlay pred.npz
@@ -47,7 +55,10 @@ ensemble); they are drawn as ghosts over the true motion. `--seed` in the viewer
 a scene seed under `--preset` (default `train`), not a dataset row index.
 
 `scripts/eval.py` flags: `--data` (dataset root, default `data`), `--split` (default `test_id`,
-or `all`), `--max-n` (first N rows only), `--json PATH`, `--markdown`, `--wandb`.
+or `all`), `--max-n` (first N rows only), `--json PATH`, `--markdown`, `--wandb`,
+`--checkpoint PATH` (repeatable), `--threads` (torch threads, default 8). `scripts/train.py`
+flags: `--config`, `--out`, `--seed`, `--max-steps`, `--max-minutes`, `--data`,
+`--set section.key=value` (any config value), `--wandb`.
 
 ## What the model sees, and what is hidden
 
@@ -102,6 +113,34 @@ Shard schema, `data/<split>/shard_NNNNN.npz` (N experiments per shard, default u
 | `scene_seed` | int64 `[N]` | regenerates the scene |
 | `statics`, `static_mask` | float32 `[N, 6, 5]`, bool `[N, 6]` | static segments |
 | `preset`, `split`, `base_seed` | 0-d | provenance |
+| `kind`, `n_total` | 0-d | `"single"`; rows in the whole split (absent in older shards) |
+
+The loaders reject a split whose rows do not add up to `n_total`, so an interrupted generation
+run or a lost shard fails loudly instead of loading short. Shards without `n_total` (written
+before it existed) still load.
+
+**Multi-experiment ("scene-set") splits** (`curio/data/multi.py`) hold several experiments on
+the SAME scene, for the fitted engine, the context encoder and the active-learning test bed.
+Every experiment starts from the same initial scene state with a different impulse (the scene
+is reset between experiments, so experiments are independent and each re-simulates exactly from
+`scene_seed`, preset and action; carrying state across experiments is v2). Splits `multi_train`,
+`multi_val`, `multi_test_id`, `multi_test_ood_{mass,friction,elasticity,objects}` use the same
+presets as their single twins but their own seed namespaces, so no multi scene appears in any
+single split. Actions come from a per-scene stream drawn in order, so the first k experiments
+of a row equal a k-experiment row. Shards: `obs` float32 `[N, E, 100, 6, 8]`, `action`
+`[N, E, 3]`, `contacts` `[N, E, 100, 6]`, per-scene `mask`, `hidden`, `scene_seed`, `statics`,
+`static_mask`, plus `kind="multi"`, `n_experiments`, `n_total` (scenes). Load with
+`load_multi_split`; `experiment_view(data, i)` gives scene i's experiments without labels, and
+`flatten_experiments(data, experiments=None)` gives the single-experiment layout that
+`curio.eval.runner.evaluate_predictor` and trainers accept.
+
+```bash
+# Active-learning test bed: 500 fresh scenes x 16 experiments (10 budget + 6 held-out) for
+# multi_test_id and the four multi_test_ood_* splits (~50 s with 8 workers, ~157 MB)
+uv run python scripts/generate_data.py --split multi_test --workers 8
+# Every multi split (multi_train 5000 scenes, others 500; configs/data_multi.yaml)
+uv run python scripts/generate_data.py --split multi_all --workers 8
+```
 
 **Closed box.** Every scene has a floor, two walls and a ceiling, so no push can launch an
 object out of view. The ceiling is exported as a static segment like the others, so no geometry
@@ -114,6 +153,8 @@ Regenerate the numbers rather than copying them from anywhere:
 ```bash
 uv run python scripts/generate_data.py
 uv run python scripts/eval.py --split all --markdown
+# with the learned MLP row (train it first, see Quickstart)
+uv run python scripts/eval.py --split all --markdown --checkpoint runs/mlp/best.pt
 ```
 
 Reported per split: one-step position/velocity MAE and RMSE, rollout position error at
@@ -121,7 +162,10 @@ Reported per split: one-step position/velocity MAE and RMSE, rollout position er
 `oracle` re-simulates with the true hidden properties; its error should be about 0 (float32
 storage rounding). That is the check that the dataset and the engine agree: a non-trivial oracle
 error means the data is stale or mislabelled. `fitted_engine` (Pymunk with properties fitted
-from experiments, the strong baseline) and the MLP arrive in Milestone 2.
+from experiments, the strong baseline) is Milestone 2 work. `mlp` is the learned baseline: one
+flat vector of all padded object and static features, predicting residuals over constant
+velocity. It is not permutation-equivariant and its slots 5-6 are never trained (train scenes
+have 2-4 objects), so `test_ood_objects` is where the graph model is expected to beat it.
 
 ## Repository map
 

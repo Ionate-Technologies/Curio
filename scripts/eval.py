@@ -3,6 +3,7 @@
     uv run python scripts/eval.py                       # test_id
     uv run python scripts/eval.py --split all           # test_id + every OOD axis
     uv run python scripts/eval.py --split all --json results/baselines.json --markdown
+    uv run python scripts/eval.py --split all --checkpoint runs/mlp/best.pt   # + learned model
 
 `--split all` prints one table per evaluation split (test_id and the four OOD splits), which is
 how generalisation along each OOD axis is read: compare each OOD table with test_id. Numbers on
@@ -31,6 +32,7 @@ from curio.eval.runner import (
     format_table,
 )
 from curio.models.baselines import ConstantVelocity, FittedEngine, Oracle, TrajectoryPredictor
+from curio.models.torch_predictor import TorchPredictor
 
 EVAL_SPLITS: tuple[str, ...] = tuple(s for s in SPLITS if s not in ("train", "val"))
 """Splits `--split all` evaluates: test_id plus one OOD split per shifted axis."""
@@ -44,6 +46,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--json", type=Path, default=None, help="write results to this JSON file")
     p.add_argument("--markdown", action="store_true", help="print Markdown tables")
     p.add_argument("--wandb", action="store_true", help="log metrics to Weights & Biases")
+    p.add_argument(
+        "--checkpoint",
+        type=Path,
+        action="append",
+        default=[],
+        help="trained model checkpoint (repeatable); adds one row per checkpoint",
+    )
+    p.add_argument("--threads", type=int, default=8, help="torch CPU threads for checkpoint models")
     return p.parse_args(argv)
 
 
@@ -69,7 +79,14 @@ def main(argv: list[str] | None = None) -> int:
         # Fail before a long eval rather than after it.
         sys.exit("--wandb needs the optional extra: uv sync --package curio --extra wandb")
     splits = EVAL_SPLITS if args.split == "all" else (args.split,)
-    predictors: list[TrajectoryPredictor] = [ConstantVelocity(), Oracle(), FittedEngine()]
+    import torch  # lazy: only learned models need it
+
+    torch.set_num_threads(max(1, args.threads))
+    learned = [TorchPredictor.from_checkpoint(path) for path in args.checkpoint]
+    names = [p.name for p in learned]
+    if len(set(names)) != len(names) or {"constant_velocity", "oracle"} & set(names):
+        sys.exit(f"checkpoint names must be unique and not clash with baselines: {names}")
+    predictors: list[TrajectoryPredictor] = [ConstantVelocity(), *learned, Oracle(), FittedEngine()]
     report: dict[str, Any] = {
         "units": {"position": "px", "velocity": "px/s", "world": [WORLD_W, WORLD_H]},
         "protocol": {
@@ -77,6 +94,15 @@ def main(argv: list[str] | None = None) -> int:
             "rollout_starts": list(ROLLOUT_STARTS),
             "horizons": list(HORIZONS),
             "contact_tolerance_frames": CONTACT_TOLERANCE,
+        },
+        "checkpoints": {
+            p.name: {
+                "path": str(path),
+                "step": p.checkpoint["step"] if p.checkpoint else None,
+                "model_class": p.checkpoint["model_class"] if p.checkpoint else None,
+                "provenance": p.checkpoint["provenance"] if p.checkpoint else None,
+            }
+            for p, path in zip(learned, args.checkpoint, strict=True)
         },
         "splits": {},
     }
