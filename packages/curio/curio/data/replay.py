@@ -35,18 +35,13 @@ from typing import Any
 import numpy as np
 import pymunk
 
-from curio.env.actions import Action, sample_action
+from curio.data.writer import default_action
+from curio.env.actions import Action
 from curio.env.generator import RANGES, generate_scene
 from curio.env.scene import BOX, DT, RECORD_EVERY, WORLD_H, WORLD_W
 from curio.env.simulate import Trajectory, simulate
-from curio.utils.seeding import action_rng
 
 REPLAY_VERSION: int = 1
-
-
-def default_action(seed: int, n_objects: int) -> Action:
-    """The scene's reproducible default experiment, derived from the scene seed alone."""
-    return sample_action(action_rng(seed), n_objects)
 
 
 def simulate_seed(seed: int, preset: str = "train", *, with_action: bool = True) -> Trajectory:
