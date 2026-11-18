@@ -13,8 +13,9 @@ and small enough to run on a laptop CPU. Curio is an open research project by
 baselines (constant velocity and oracle), with the evaluation script. Milestone 2 is in progress:
 the shared training infrastructure (`curio/train/`: features, normalisation, noise injection,
 multi-step loss, checkpoints) and the MLP baseline are in, and checkpoints are scored by
-`scripts/eval.py --checkpoint`. Later milestones exist only as typed interface stubs that raise
-`NotImplementedError`.
+`scripts/eval.py --checkpoint`. Milestone 3's graph dynamics model
+(`curio/models/graph_dynamics.py`, `configs/graph.yaml`) is implemented and trained with the same
+trainer. Later milestones exist only as typed interface stubs that raise `NotImplementedError`.
 
 ## Quickstart
 
@@ -38,6 +39,9 @@ uv run python scripts/eval.py --split all --json results/baselines.json --markdo
 # then add its row to every table (--checkpoint is repeatable)
 uv run python scripts/train.py --config configs/mlp.yaml --out runs/mlp --seed 0
 uv run python scripts/eval.py --split all --checkpoint runs/mlp/best.pt
+# Graph dynamics model (Milestone 3; ~25 min cap), scored next to the MLP
+uv run python scripts/train.py --config configs/graph.yaml --out runs/graph --seed 0
+uv run python scripts/eval.py --split all --checkpoint runs/mlp/best.pt --checkpoint runs/graph/best.pt
 
 # Look at a scene
 uv run python scripts/view_scene.py --seed 3
@@ -166,6 +170,10 @@ from experiments, the strong baseline) is Milestone 2 work. `mlp` is the learned
 flat vector of all padded object and static features, predicting residuals over constant
 velocity. It is not permutation-equivariant and its slots 5-6 are never trained (train scenes
 have 2-4 objects), so `test_ood_objects` is where the graph model is expected to beat it.
+`graph` (Milestone 3) is a message-passing network over objects with radius edges between
+objects and from static segments, using relative geometry only (no absolute position), sum
+aggregation and the same features, normaliser, noise and multi-step loss as the MLP; it is
+permutation-equivariant and has no notion of object count (design notes in its module docstring).
 
 ## Repository map
 

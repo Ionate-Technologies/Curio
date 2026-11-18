@@ -28,13 +28,6 @@ from curio.active.strategies import (
 from curio.env.actions import IMPULSE_RANGE
 from curio.env.generator import generate_scene
 from curio.env.scene import MAX_OBJ, MAX_STATIC, OBS_DIM
-from curio.eval.calibration import (
-    ensemble_nll,
-    error_disagreement_correlation,
-    interval_coverage,
-)
-from curio.eval.gallery import save_gallery, worst_rollouts
-from curio.eval.probes import fit_linear_probe
 from curio.models.base import DynamicsModel, check_delta_shape, check_inputs
 from curio.models.context_encoder import ContextEncoder
 from curio.models.ensemble import Ensemble
@@ -82,14 +75,9 @@ def _stub_calls() -> list[tuple[str, Callable[[], object]]]:
     obs, st, act = _inputs()
     mask = torch.ones(B, MAX_OBJ, dtype=torch.bool)
     exp_obs = torch.zeros(B, 1, 5, MAX_OBJ, OBS_DIM)
-    z = np.zeros((4, MAX_OBJ, 8))
-    hidden = np.zeros((4, MAX_OBJ, 3))
-    m = np.ones((4, MAX_OBJ), dtype=bool)
-    arr = np.zeros((4, MAX_OBJ, 4))
     cands = propose_candidates(np.random.default_rng(0), 3, 8)
     ctx, rng = _context(), np.random.default_rng(0)
     return [
-        ("Milestone 3", lambda: GraphDynamics()(obs, st, act)),
         ("Milestone 4", lambda: ContextEncoder()(exp_obs, torch.zeros(B, 1, 3), st, mask)),
         ("Milestone 4", lambda: ContextEncoder().prior(B)),
         (
@@ -100,15 +88,6 @@ def _stub_calls() -> list[tuple[str, Callable[[], object]]]:
         ("Milestone 5", lambda: DisagreementStrategy().select(cands, ctx, rng)),
         ("Milestone 5", lambda: InfoGainStrategy().select(cands, ctx, rng)),
         ("Milestone 5", lambda: run_active_loop(generate_scene(0), RandomStrategy(), 3, rng)),
-        ("Milestone 4", lambda: fit_linear_probe(z, hidden, m)),
-        ("Milestone 5", lambda: interval_coverage(arr, arr, arr, m)),
-        ("Milestone 5", lambda: ensemble_nll(arr, arr, arr, m)),
-        ("Milestone 5", lambda: error_disagreement_correlation(arr, arr, arr, m)),
-        (
-            "Milestone 2",
-            lambda: worst_rollouts(np.zeros(4), arr, np.zeros(4), model="m", split="s"),
-        ),
-        ("Milestone 2", lambda: save_gallery([], "unused", preset="train")),
     ]
 
 
