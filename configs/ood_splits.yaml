@@ -1,0 +1,50 @@
+# Documentation of every dataset split: which scene preset it samples from and that preset's
+# ranges (inclusive). Source of truth is curio/data/splits.py (SPLITS) and
+# curio/env/generator.py (RANGES); packages/curio/tests/test_data_io.py fails if this file
+# drifts from the code.
+#
+# Each OOD test split shifts exactly ONE axis away from train, so a failure on it can be
+# attributed to that axis. train / val / test_id share a preset but never share a scene: the
+# split name is the seed namespace.
+
+splits:
+  train:
+    preset: train
+    ranges: &train_ranges
+      mass: [0.5, 2.0]
+      friction: [0.1, 0.6]
+      elasticity: [0.1, 0.7]
+      n_objects: [2, 4]
+      size: [15.0, 40.0]
+      n_ramps: [0, 2]
+      ramp_angle_deg: [10.0, 35.0]
+  val:
+    preset: train
+    ranges: *train_ranges
+  test_id:
+    preset: train
+    ranges: *train_ranges
+  test_ood_mass:
+    preset: ood_mass
+    shifted_axis: mass
+    ranges:
+      <<: *train_ranges
+      mass: [3.0, 5.0]
+  test_ood_friction:
+    preset: ood_friction
+    shifted_axis: friction
+    ranges:
+      <<: *train_ranges
+      friction: [0.8, 1.0]
+  test_ood_elasticity:
+    preset: ood_elasticity
+    shifted_axis: elasticity
+    ranges:
+      <<: *train_ranges
+      elasticity: [0.8, 0.95]
+  test_ood_objects:
+    preset: ood_objects
+    shifted_axis: n_objects
+    ranges:
+      <<: *train_ranges
+      n_objects: [5, 6]

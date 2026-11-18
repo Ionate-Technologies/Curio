@@ -1,0 +1,15 @@
+# Default dataset generation settings for scripts/generate_data.py.
+# CLI flags override these. The default run (2000 train + 6 x 200 eval) takes well under a
+# minute; a full-size dataset is an explicit `--n 50000`.
+
+n_train: 2000          # train experiments when generating --split all
+eval_fraction: 0.1     # every other split gets max(1, round(n_train * eval_fraction))
+shard_size: 1000       # experiments per .npz shard
+base_seed: 0           # root of all scene seeds: derive_seed(base_seed, split_name, index)
+
+# Provenance only (not read by the generator): the simulator constants these datasets were
+# produced with. A test checks they match curio/env/scene.py.
+simulator:
+  T: 100                       # recorded frames per experiment
+  dt: 0.008333333333333333     # physics step (1/120 s)
+  record_every: 2              # physics steps per recorded frame (60 Hz)
