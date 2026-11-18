@@ -11,7 +11,9 @@ from dataclasses import dataclass
 
 # --- Time ---------------------------------------------------------------------------------
 DT: float = 1.0 / 120.0
-"""Physics step. Small enough that the fastest objects move well under one radius per step."""
+"""Physics step. At the largest impulse on the lightest object (~1800 px/s) a body moves about
+15 px per step, roughly the smallest radius: fast impacts can overlap for a few frames before
+the solver separates them, but nothing tunnels through the 3 px-thick statics in testing."""
 RECORD_EVERY: int = 2
 """Physics steps between recorded frames (recorded rate = 60 Hz)."""
 FRAME_DT: float = DT * RECORD_EVERY

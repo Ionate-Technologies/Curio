@@ -18,6 +18,7 @@ htmlcov/
 # Experiment outputs (regenerable from seeds)
 /data/
 /runs/
+/results/
 wandb/
 *.npz
 *.pt

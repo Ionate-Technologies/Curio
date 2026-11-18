@@ -67,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.wandb and importlib.util.find_spec("wandb") is None:
         # Fail before a long eval rather than after it.
-        sys.exit("--wandb needs the optional extra: uv sync --extra wandb")
+        sys.exit("--wandb needs the optional extra: uv sync --package curio --extra wandb")
     splits = EVAL_SPLITS if args.split == "all" else (args.split,)
     predictors: list[TrajectoryPredictor] = [ConstantVelocity(), Oracle(), FittedEngine()]
     report: dict[str, Any] = {

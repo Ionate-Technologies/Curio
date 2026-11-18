@@ -53,9 +53,8 @@ def worst_rollouts(
 def save_gallery(entries: list[GalleryEntry], out_dir: str | Path, *, preset: str) -> Path:
     """Write one PNG per entry (truth + predicted ghosts) and an index.md; returns its path.
 
-    TODO(Milestone 2): re-simulate each row with `curio.data.writer.generate_experiment`
-    (NOT `curio.data.replay.simulate_seed`, whose action is not float32-rounded and so does not
-    reproduce dataset rows exactly), render a few frames with `curio.env.viewer.render`
+    TODO(Milestone 2): re-simulate each row with `curio.data.writer.generate_experiment`,
+    render a few frames with `curio.env.viewer.render`
     (imported here, headless SDL driver) using the predictions as overlay, and list entries with
     their error and note in `index.md`.
     """
