@@ -89,7 +89,6 @@ def _stub_calls() -> list[tuple[str, Callable[[], object]]]:
     cands = propose_candidates(np.random.default_rng(0), 3, 8)
     ctx, rng = _context(), np.random.default_rng(0)
     return [
-        ("Milestone 2", lambda: MLPDynamics()(obs, st, act)),
         ("Milestone 3", lambda: GraphDynamics()(obs, st, act)),
         ("Milestone 4", lambda: ContextEncoder()(exp_obs, torch.zeros(B, 1, 3), st, mask)),
         ("Milestone 4", lambda: ContextEncoder().prior(B)),

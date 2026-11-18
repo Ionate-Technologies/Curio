@@ -1,0 +1,44 @@
+# MLP baseline (Milestone 2). Train with:
+#   uv run python scripts/train.py --config configs/mlp.yaml --out runs/mlp --seed 0
+# Schema (shared by every learned dynamics model; the graph model's config uses the same keys):
+#   name:  row name in eval tables and in the checkpoint
+#   model: `class` (registry name or curio.models.* dotted path) + constructor kwargs
+#   data:  dataset root and split names (`max_train_n` / `max_val_n` cap rows for pilots)
+#   train: every field of curio.train.trainer.TrainConfig
+name: mlp
+
+model:
+  class: mlp
+  hidden_dim: 384
+  n_layers: 3
+  history: 2          # ablation: H=2 beat H=1 on val (vel MAE 11.1 vs 12.5 px/s at 3k steps)
+  use_angle: false    # ablation: frozen sin/cos(4a), w gave no gain (roll_mean 34.4 off vs 35.5 on)
+  use_action: true    # pushed flag + impulse vector: evidence about mass, context at every step
+
+data:
+  dir: data
+  train_split: train
+  val_split: val
+  max_train_n: null
+  max_val_n: null
+
+train:
+  batch_size: 256
+  lr: 1.0e-3
+  min_lr_ratio: 0.01
+  weight_decay: 1.0e-4
+  warmup_steps: 500
+  max_steps: 16000
+  max_minutes: 19
+  grad_clip: 1.0
+  noise_pos: 0.5      # px on x, y
+  noise_vel: 5.0      # px/s on vx, vy
+  rollout_k: 4
+  curriculum_steps: 3000
+  eval_every: 1000
+  log_every: 200
+  val_n: 1000
+  val_horizon: 50
+  seed: 0
+  num_threads: 8
+  stats_rows: 4000

@@ -46,6 +46,7 @@ __all__ = [
     "DynamicsModel",
     "check_delta_shape",
     "check_inputs",
+    "rollout_states",
 ]
 
 
@@ -103,3 +104,39 @@ def check_delta_shape(delta: torch.Tensor, batch_size: int | None = None) -> tor
     if batch_size is not None and shape[0] != batch_size:
         raise ValueError(f"deltas have batch size {shape[0]}, expected {batch_size}")
     return delta
+
+
+def rollout_states(
+    model: DynamicsModel,
+    obs_history: torch.Tensor,
+    statics: torch.Tensor,
+    action: torch.Tensor,
+    n_steps: int,
+    mask: torch.Tensor | None = None,
+    static_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Autoregressive torch rollout: predicted states [B, n_steps, MAX_OBJ, STATE_DIM].
+
+    The torch twin of `curio.models.baselines.rollout_deltas`, with the same conventions so a
+    model trained through it is evaluated on exactly the inputs it was trained on: each
+    predicted frame is appended to the history window (oldest frame dropped), columns 4..7
+    (angle, angular velocity, shape, size) are carried forward FROZEN from the last observed
+    frame because the contract does not predict them, and padded slots get zero delta.
+    Differentiable (the trainer's multi-step loss backpropagates through it); wrap the call in
+    `torch.no_grad()` for inference. Without `mask`, real objects are those with size > 0.
+    """
+    if n_steps < 1:
+        raise ValueError(f"n_steps must be >= 1, got {n_steps}")
+    b, _h = check_inputs(obs_history, statics, action)
+    keep = (obs_history[:, -1, :, OBS_DIM - 1] > 0.0) if mask is None else mask.to(torch.bool)
+    hist = obs_history
+    states: list[torch.Tensor] = []
+    for _ in range(n_steps):
+        delta = check_delta_shape(model(hist, statics, action, keep, static_mask), b)
+        delta = torch.where(keep[..., None], delta, torch.zeros_like(delta))
+        last = hist[:, -1]
+        nxt_state = last[..., :STATE_DIM] + delta
+        states.append(nxt_state)
+        nxt = torch.cat([nxt_state, last[..., STATE_DIM:]], dim=-1)
+        hist = torch.cat([hist[:, 1:], nxt[:, None]], dim=1)
+    return torch.stack(states, dim=1)
