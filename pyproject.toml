@@ -1,0 +1,46 @@
+[project]
+name = "curio-workspace"
+version = "0.1.0"
+description = "Curio workspace root: a world model that learns 2D rigid-body physics by experimenting."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+# Depending on the workspace member makes a plain `uv sync` install `curio`
+# (editable) into the root venv, so `uv run pytest` works with no extra flags.
+dependencies = ["curio"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6"]
+
+[tool.uv]
+# The root is a workspace container, not an installable package.
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[tool.uv.sources]
+curio = { workspace = true }
+# CPU-only torch on Linux/Windows (CI + dev boxes have no GPU need and the CUDA
+# wheels are several GB). macOS wheels on PyPI are already CPU/MPS builds.
+torch = [
+  { index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["curio"]
+
+[tool.pytest.ini_options]
+testpaths = ["packages/curio/tests"]
+addopts = "-q"

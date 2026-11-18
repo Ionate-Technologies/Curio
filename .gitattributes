@@ -1,2 +1,2 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Keep LF everywhere so files are identical on Windows, Linux and CI
+* text=auto eol=lf

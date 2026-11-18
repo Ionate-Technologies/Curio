@@ -1,0 +1,26 @@
+[project]
+name = "curio"
+version = "0.1.0"
+description = "A world model that learns 2D rigid-body physics by running its own experiments."
+requires-python = ">=3.11"
+license = "Apache-2.0"
+authors = [{ name = "Ionate Technologies" }]
+dependencies = [
+  "torch",
+  "numpy",
+  # Exact pin: trajectory bit-determinism depends on the physics engine version.
+  "pymunk==7.3.1",
+  "pygame",
+  "matplotlib",
+  "pyyaml",
+]
+
+[project.optional-dependencies]
+wandb = ["wandb"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["curio"]

@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# Tooling caches
+.ruff_cache/
+.pytest_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# Experiment outputs (regenerable from seeds)
+/data/
+/runs/
+wandb/
+*.npz
+*.pt
+*.ckpt
+
+# Web app
+node_modules/
+apps/web/dist/
+apps/web/.next/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
