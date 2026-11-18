@@ -74,3 +74,25 @@ def test_no_initial_overlap(preset: str) -> None:
             for b in objs[i + 1 :]:
                 d = math.hypot(a.x - b.x, a.y - b.y)
                 assert d > a.bounding_radius + b.bounding_radius, (seed, i)
+
+
+def test_ranges_match_the_written_spec() -> None:
+    """Pin the published numbers as literals, so code and YAML cannot drift together unnoticed."""
+    spec = {
+        "train": ((0.5, 2.0), (0.1, 0.6), (0.1, 0.7), (2, 4)),
+        "ood_mass": ((3.0, 5.0), (0.1, 0.6), (0.1, 0.7), (2, 4)),
+        "ood_friction": ((0.5, 2.0), (0.8, 1.0), (0.1, 0.7), (2, 4)),
+        "ood_elasticity": ((0.5, 2.0), (0.1, 0.6), (0.8, 0.95), (2, 4)),
+        "ood_objects": ((0.5, 2.0), (0.1, 0.6), (0.1, 0.7), (5, 6)),
+    }
+    assert set(RANGES) == set(spec)
+    for name, (mass, friction, elasticity, n_objects) in spec.items():
+        r = RANGES[name]
+        assert (r.mass, r.friction, r.elasticity, r.n_objects) == (
+            mass,
+            friction,
+            elasticity,
+            n_objects,
+        )
+        assert r.ramp_angle_deg == (10.0, 35.0)
+        assert r.n_ramps == (0, 2)
