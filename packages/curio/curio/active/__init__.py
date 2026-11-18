@@ -1,1 +1,1 @@
-"""Active experiment selection (filled in a later wave)."""
+"""Active experimentation: candidate impulses, selection strategies and the per-scene loop."""
