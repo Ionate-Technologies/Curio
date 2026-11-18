@@ -1,1 +1,1 @@
-"""Dataset writing and loading (filled in a later wave)."""
+"""Datasets: split definitions, `.npz` shard writing/loading, and JSON replays for the site."""
