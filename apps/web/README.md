@@ -1,0 +1,149 @@
+# curio.ionatetechnologies.com — website plan
+
+> **Status: plan only.** Nothing in this folder is implemented yet. This README fixes the
+> architecture, the data contract with the Python side, and which milestone unlocks each page,
+> so the site can be built page by page as the research produces results.
+
+## Goals
+
+1. Let anyone *see* Curio's world and what Curio predicts, in the browser, with no install.
+2. Never show a number that did not come out of an eval run (see "Numbers rule").
+3. Stay cheap and static: no server is required for any page except the optional fallback.
+
+## Architecture
+
+| Concern | Choice | Why |
+|---|---|---|
+| Site | **Astro**, static output | Content pages (research log, results) are Markdown; interactive pages are islands. Static output deploys anywhere. |
+| Hosting | **Vercel** or **Cloudflare Pages** (either; free tier is enough) | Static hosting + preview deploys per PR. |
+| Domain | `CNAME curio -> <project>.vercel.app` (or `<project>.pages.dev`) in the `ionatetechnologies.com` DNS zone | Subdomain only; the main site is untouched. |
+| Model inference | **ONNX Runtime Web** (WASM backend, WebGPU when available) | Curio's world model exported to ONNX from PyTorch; runs client-side, so no GPU server. |
+| Ground truth physics | **Pymunk in Pyodide** — the *same* engine and version as training (`pymunk==7.3.1`) | Truth must come from the engine the model learned from, not a JS re-implementation. |
+| Fallback physics | **FastAPI** service in `apps/api` on a small AWS/GCP VM (the team has VPS budget there) | Used only if the Pyodide check fails (below). Runs `curio.env.simulate` and returns replay JSON. |
+| Pre-computed scenes | **Replay JSON** from `scripts/export_replay_json.py` | Instant load, no Python in the browser for passive pages. |
+| Rendering | **Canvas 2D at 60 fps**, colours from `curio/env/viewer.py` | 60 fps equals the recorded frame rate (dt = 1/120 s, every 2nd step recorded), so playback is real time. |
+
+### Pyodide go/no-go
+
+`scripts/check_pyodide.md` is the check. Summary as of 2026-11-19: pymunk is *not* a built-in
+Pyodide package, but PyPI ships `pymunk-7.3.1` wasm wheels for Pyodide's current ABI
+(`pyemscripten_2026_0`, Pyodide 314.x), so the exact pin installs with `micropip`. Under Node,
+Pyodide 314.0.8 reproduced a desktop drop test bit-for-bit and full Curio trajectories to within
+~1e-12 px. A real-browser run is still pending. **If the check fails**, the interactive pages
+call `apps/api` instead; everything else stays static.
+
+Startup cost matters: Pyodide + numpy + pymunk is several MB. Load it lazily, only on pages that
+need live physics (Playground, Watch Curio experiment), and show the replay JSON immediately
+while it loads.
+
+## Replay JSON (data contract)
+
+Produced by `uv run python scripts/export_replay_json.py --seed S --preset P --out file.json`
+(core: `curio.data.replay.build_replay`). Version 1:
+
+```jsonc
+// example values; one object/static shown per list
+{
+  "version": 1,
+  "meta": {
+    "seed": 3, "preset": "train",
+    "dt": 0.008333, "record_every": 2, "fps": 60.0, "n_frames": 100,
+    "world": [800, 600], "gravity": [0, -900],
+    "engine": "pymunk", "engine_version": "7.3.1"
+  },
+  "statics": [{"kind": 0, "x1": 0, "y1": 0, "x2": 800, "y2": 0}],   // 0 floor 1 wall 2 ramp 3 ceiling
+  "objects": [{"id": 0, "shape": "box", "size": 35.0}],              // size = radius or half-side
+  "action": {"object_id": 2, "angle": 4.02, "magnitude": 512.3},     // or null: no impulse
+  "frames": [[[x, y, angle], ...per object], ...per frame],
+  "velocities": [[[vx, vy, omega], ...], ...],                       // optional (--include-velocities)
+  "contacts": [[frame, object_id], ...],                             // a collision began before that frame
+  "hidden": [{"mass": 1.37, "friction": 0.23, "elasticity": 0.66}]  // optional (--no-include-hidden drops it)
+}
+```
+
+- World units, **y up**, origin bottom-left; the Canvas renderer flips y (`screenY = H - y`).
+- Angles in radians, counter-clockwise; they are *not* wrapped (a spinning object's angle grows).
+- Only real objects are listed; `objects[i]`, `frames[t][i]`, `hidden[i]` all mean slot `i`, which
+  is also the palette index.
+- `hidden` are **ground-truth labels** for scoring the "guess the hidden mass" game. They are never
+  model inputs. Pages that must not leak them (e.g. Truth vs Curio before the reveal) should load
+  replays exported with `--no-include-hidden`, because anything shipped to the browser is visible.
+- Size: about 15-20 KB per replay with 3 decimals (no velocities); gzip/brotli roughly halves it.
+- Bump `version` on any breaking change; the loader must reject unknown versions.
+
+Model predictions for overlays use the same `frames` layout ([K] ensemble members of
+`[T][n][x, y, angle]`) in a sibling file; the format is fixed when M3 lands.
+
+## Rendering
+
+The Canvas renderer mirrors `curio/env/viewer.py` (`draw_frame`) so desktop screenshots and the
+site look the same:
+
+- Palette (object slot 0..5): `#e66101` orange, `#3b82f6` blue, `#16a34a` green, `#db2777` pink,
+  `#eab308` yellow, `#7c3aed` violet. Background `#f8f7f4`; floor/walls/ceiling `#44403c`;
+  ramps `#78716c`; outlines `#1c1917`; impulse arrow `#dc2626`. **Copy these from
+  `viewer.py` (`OBJECT_COLOURS` etc.) — never pick new ones.** Ideally generate a
+  `src/lib/palette.ts` from the Python constants in the export step.
+- Statics are lines `2 * 3 px` thick (Pymunk segment radius 3) with round caps.
+- Circles show a radius line for rotation; boxes are rotated squares.
+- True path so far: same colour, alpha 90/255. Predicted ghosts: outline + path, alpha 110/255,
+  one per ensemble member (5 members later = visible uncertainty).
+- Impulse arrow only at frame 0.
+- `requestAnimationFrame` with a fixed 60 Hz frame clock (advance by elapsed time, not per rAF
+  callback, so 120 Hz screens do not play at double speed).
+
+## Pages and milestones
+
+A page ships only when its milestone's eval output exists. Until then it is hidden, not faked.
+
+| Page | Unlocked by | Content |
+|---|---|---|
+| **Research log** | week 1 | Dated Markdown posts (`src/content/log/`): what we tried, what failed, plots from eval output. |
+| **Playground** | M1 (environment) | Pick a seed/preset, drag to aim an impulse, watch true physics (Pyodide, or API fallback). Replays pre-loaded for instant start. |
+| **Truth vs Curio** | M3 (first world model) | Same scene, true trajectory vs model rollout ghosts, scrub frames, error vs time plot. |
+| **Guess the hidden mass** | M4 (hidden-property inference) | Visitor watches an experiment and guesses mass/friction/elasticity; then sees the truth and Curio's estimate. Uses `hidden`. |
+| **Watch Curio experiment** | M5 (active experimentation) | Curio chooses impulses to reduce its uncertainty; shows ensemble ghosts tightening experiment by experiment. |
+| **Results** | M5 | Tables and plots: in-distribution and each OOD split vs baselines. |
+| **Download** | M6 (release) | Model weights (ONNX + PyTorch), dataset links, code, citation. |
+
+## Numbers rule
+
+**Every number on the site is generated from eval output, never typed by hand.** Eval scripts
+write JSON (metrics, per-split tables, plot data) to a results folder; a build step copies them
+into `src/data/` and pages import them. A number in Markdown prose must come from a component
+that reads that JSON (e.g. `<Metric key="ood_mass.rollout_mse_t50" />`). CI fails the build if a
+referenced key is missing. Each results file records the git commit, config and seed list that
+produced it, shown in a footnote on the page.
+
+## Proposed layout
+
+```text
+apps/web/
+  README.md                 this plan
+  astro.config.mjs
+  package.json
+  public/
+    replays/                exported replay JSON (generated, not hand-edited)
+    models/                 ONNX files (generated, M3+)
+    pyodide/                optional self-hosted Pyodide (else jsDelivr CDN, pinned version)
+  src/
+    data/                   eval output JSON copied in at build time (generated)
+    content/log/            research log posts (Markdown)
+    lib/
+      palette.ts            colours, generated from curio/env/viewer.py
+      replay.ts             replay JSON types + loader (validates version)
+      render.ts             Canvas 2D renderer (mirror of viewer.draw_frame)
+      physics.ts            Pyodide/pymunk loader, with apps/api fallback
+      model.ts              ONNX Runtime Web session + rollout
+    components/             ReplayPlayer, Metric, GhostToggle, ...
+    pages/
+      index.astro
+      playground.astro      M1
+      truth-vs-curio.astro  M3
+      guess.astro           M4
+      experiment.astro      M5
+      results.astro         M5
+      log/[...slug].astro   week 1
+      download.astro        M6
+apps/api/                   only if the Pyodide check fails: FastAPI, POST /simulate -> replay JSON
+```
