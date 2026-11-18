@@ -1,0 +1,195 @@
+# Curio
+
+Curio is a world model that learns 2D rigid-body physics by running its own experiments. It
+watches circles and boxes slide, bounce and collide in a small simulated room, and it can push
+any object to see what happens. Some properties of each object (mass, friction, bounciness) are
+hidden and have to be worked out from how it moves. The question Curio asks is simple: **does an
+agent that chooses its own experiments work out those hidden properties faster, and predict new
+scenes better, than one that experiments at random?** Everything is 2D, state-based (no pixels)
+and small enough to run on a laptop CPU. Curio is an open research project by
+[Ionate Technologies](https://ionatetechnologies.com).
+
+**Status:** Milestone 1 is done: the physics playground, the dataset generator and the reference
+baselines (constant velocity and oracle), with the evaluation script. There are no learned models
+yet. Later milestones exist only as typed interface stubs that raise `NotImplementedError`.
+
+## Quickstart
+
+Requires [uv](https://docs.astral.sh/uv/). Run everything from the repo root.
+
+```bash
+uv sync                    # Python 3.11 venv with the workspace package (CPU-only torch)
+uv run pytest              # test suite
+uv run ruff check .        # lint
+
+# Dataset: 2000 train + 200 per other split (~15 s), written to data/<split>/shard_*.npz
+uv run python scripts/generate_data.py
+# Full size: 50000 train + 5000 per other split (~3 min with 8 workers; same output for any count)
+uv run python scripts/generate_data.py --n 50000 --workers 8
+
+# Baseline tables (default split test_id; --split all adds the four OOD splits)
+uv run python scripts/eval.py
+uv run python scripts/eval.py --split all --json results/baselines.json --markdown
+
+# Look at a scene
+uv run python scripts/view_scene.py --seed 3
+uv run python scripts/view_scene.py --seed 3 --overlay pred.npz
+uv run python scripts/view_scene.py --seed 3 --screenshot out.png --frame 30   # headless
+
+# Replay JSON for the website (schema: packages/curio/curio/data/replay.py)
+uv run python scripts/export_replay_json.py --seed 3 --out apps/web/public/replays/3.json
+```
+
+Viewer keys: Left/Right step one frame, Up/Down step 10 frames, Space play/pause, Home or R
+reset, H show hidden properties (ground truth, debugging only), Esc or Q quit. `--overlay`
+takes an `.npz` whose key `obs` holds predicted states `[T, 6, >=2]` (or `[K, T, 6, >=2]` for an
+ensemble); they are drawn as ghosts over the true motion. `--seed` in the viewer and exporter is
+a scene seed under `--preset` (default `train`), not a dataset row index.
+
+`scripts/eval.py` flags: `--data` (dataset root, default `data`), `--split` (default `test_id`,
+or `all`), `--max-n` (first N rows only), `--json PATH`, `--markdown`, `--wandb`.
+
+## What the model sees, and what is hidden
+
+| | Per object | Notes |
+|---|---|---|
+| **Observed** (`obs`, 8 features) | `x, y, vx, vy, angle, angular_velocity, shape_type, size` | shape 0 circle, 1 box; size = radius, or half-side of a square box |
+| **Observed** (`statics`, 5 per segment) | `kind, x1, y1, x2, y2` | kind 0 floor, 1 wall, 2 ramp, 3 ceiling |
+| **Observed** (`action`) | `object_id, angle, magnitude` | one impulse at one object's centre of mass at t = 0 |
+| **Hidden** (`hidden`) | `mass, friction, elasticity` | labels for evaluation only |
+
+The rule: hidden properties never enter an observation or any model input. They are stored in a
+separate `hidden` array so probes and metrics can score inferences against the truth, and the
+viewer only shows them on request. Static segments have friction and elasticity 1.0, and Pymunk
+multiplies coefficients, so an object's hidden friction/elasticity is exactly its effective
+coefficient against the world.
+
+## Environment and dataset
+
+| | |
+|---|---|
+| Engine | Pymunk, pinned `==7.3.1`; 20 solver iterations; gravity (0, -900) px/s^2, y up |
+| Time | physics step 1/120 s; every 2nd step recorded (60 Hz); T = 100 frames per experiment |
+| World | 800 x 600 px closed box (see below); up to 2 ramps |
+| Objects | 2-4 circles/boxes (train), padded to 6 slots with a mask; size 15-40 px |
+| Experiment | one impulse, magnitude 100-800, any direction, on one object; frame 0 is post-impulse |
+
+Scene ranges per preset (inclusive). Each OOD split shifts exactly one axis, so a failure can be
+attributed to it. Source of truth: `curio/env/generator.py` (`RANGES`), mirrored in
+`configs/ood_splits.yaml` (a test checks they agree).
+
+| Axis | train / val / test_id | OOD split | OOD range |
+|---|---|---|---|
+| mass | 0.5-2.0 | `test_ood_mass` | 3.0-5.0 |
+| friction | 0.1-0.6 | `test_ood_friction` | 0.8-1.0 |
+| elasticity | 0.1-0.7 | `test_ood_elasticity` | 0.8-0.95 |
+| objects | 2-4 | `test_ood_objects` | 5-6 |
+| ramps, ramp angle | 0-2, 10-35 deg | (not shifted) | |
+
+Splits: `train`, `val`, `test_id` share the train ranges but never a scene (the split name is the
+seed namespace); plus the four OOD test splits. With `--split all`, `--n` is the train size and
+every other split gets `round(0.1 * n)` (`configs/data_default.yaml`).
+
+Shard schema, `data/<split>/shard_NNNNN.npz` (N experiments per shard, default up to 1000):
+
+| key | dtype, shape | |
+|---|---|---|
+| `obs` | float32 `[N, 100, 6, 8]` | observations, zeros in padded slots |
+| `mask` | bool `[N, 6]` | real objects |
+| `contacts` | bool `[N, 100, 6]` | engine flag: a collision began before frame t |
+| `action` | float32 `[N, 3]` | object_id, angle, magnitude (exactly the impulse simulated) |
+| `hidden` | float32 `[N, 6, 3]` | mass, friction, elasticity (labels only) |
+| `scene_seed` | int64 `[N]` | regenerates the scene |
+| `statics`, `static_mask` | float32 `[N, 6, 5]`, bool `[N, 6]` | static segments |
+| `preset`, `split`, `base_seed` | 0-d | provenance |
+
+**Closed box.** Every scene has a floor, two walls and a ceiling, so no push can launch an
+object out of view. The ceiling is exported as a static segment like the others, so no geometry
+the objects can hit is hidden from the model.
+
+## Baselines
+
+Regenerate the numbers rather than copying them from anywhere:
+
+```bash
+uv run python scripts/generate_data.py
+uv run python scripts/eval.py --split all --markdown
+```
+
+Reported per split: one-step position/velocity MAE and RMSE, rollout position error at
+1/5/10/50 steps, and contact-event F1. `constant_velocity` is the floor (no physics at all).
+`oracle` re-simulates with the true hidden properties; its error should be about 0 (float32
+storage rounding). That is the check that the dataset and the engine agree: a non-trivial oracle
+error means the data is stale or mislabelled. `fitted_engine` (Pymunk with properties fitted
+from experiments, the strong baseline) and the MLP arrive in Milestone 2.
+
+## Repository map
+
+```text
+packages/curio/curio/        the Python package (uv workspace member)
+  env/                       scene generation, Pymunk simulation, actions, Pygame viewer
+  data/                      splits, .npz shard writer/reader, replay JSON
+  models/                    shared dynamics contract (base.py), baselines; stubs: MLP,
+                             graph dynamics, context encoder, ensemble
+  active/                    candidate impulses, selection strategies, active loop (stubs)
+  eval/                      metrics, eval runner; stubs: probes, calibration, failure gallery
+  utils/                     seeding, normalisation, config loading
+packages/curio/tests/        pytest suite
+configs/                     dataset defaults and documented split ranges
+scripts/                     generate_data, eval, view_scene, export_replay_json; Pyodide check
+notebooks/                   figures only (no logic lives in notebooks)
+apps/web/                    plan for curio.ionatetechnologies.com (not built yet)
+```
+
+## Milestones
+
+1. **Playground** (done). Deterministic environment, dataset with OOD splits, viewer, replay
+   export, floor/ceiling baselines and metrics.
+2. **Baselines + MLP.** Done when the fitted-engine baseline and an MLP on concatenated padded
+   states are scored on every split, with a failure gallery.
+3. **Graph dynamics.** Done when a message-passing model (objects and statics as nodes, radius
+   edges, input noise, multi-step loss) beats the MLP on rollout error, including
+   `test_ood_objects`.
+4. **Hidden properties.** Done when a context encoder infers a per-object latent z from past
+   experiments and conditions the graph model. **Gate:** a linear probe from z to the true
+   properties must give R^2 clearly above zero for mass (aim >= 0.8), and z must improve rollout
+   error. If it fails, stop and diagnose before going on.
+5. **Ensemble + active loop.** Done when random, heuristic, ensemble-disagreement and
+   information-gain strategies are compared on fresh scenes (budget 1-10): property-recovery
+   error and held-out rollout error vs budget, mean +- 95% interval over 5 seeds x 500 scenes,
+   with calibration checks.
+6. **Write-up + site.** Done when the report, released weights and data, and the website are
+   public, with every number generated from eval output.
+
+## Positioning and related work
+
+Choosing experiments to identify a system's parameters is not new: active system identification
+and optimal experiment design are established in robotics and control. Curio's contribution is
+meant to be a small, clean, reproducible comparison of experiment-selection strategies when the
+model doing the inferring is learned, with a strong engine-based baseline and an explicit check
+that the learned latent encodes the real properties.
+
+Closest work (check each reference before citing it):
+
+- Battaglia et al., *Interaction Networks for Learning about Objects, Relations and Physics*, 2016.
+- Sanchez-Gonzalez et al., *Learning to Simulate Complex Physics with Graph Networks* (GNS), 2020.
+- Kipf, van der Pol, Welling, *Contrastive Learning of Structured World Models* (C-SWM), 2020.
+- Bakhtin et al., *PHYRE: A New Benchmark for Physical Reasoning*, 2019.
+- Pathak et al., *Curiosity-driven Exploration by Self-supervised Prediction*, 2017; Pathak,
+  Gandhi, Gupta, *Self-Supervised Exploration via Disagreement*, 2019; Sekar et al.,
+  *Planning to Explore via Self-Supervised World Models* (Plan2Explore), 2020.
+- Lakshminarayanan, Pritzel, Blundell, *Simple and Scalable Predictive Uncertainty Estimation
+  using Deep Ensembles*, 2017.
+
+## Determinism
+
+The same scene seed and action give bit-identical trajectories on the same platform with the
+pinned `pymunk==7.3.1`; dataset rows are a pure function of (split, n, base seed), independent of
+shard size and worker count. Across platforms (and in Pyodide in the browser) trajectories can
+differ in the last bits (about 1e-12 px observed), because math libraries differ in `sin`/`cos`
+rounding; see `scripts/check_pyodide.md`. Published numbers therefore come from desktop eval
+runs, never from browser simulation.
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE). Copyright 2026 Ionate Technologies.
