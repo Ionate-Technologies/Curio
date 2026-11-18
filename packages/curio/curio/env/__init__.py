@@ -3,6 +3,7 @@
 from curio.env.actions import IMPULSE_RANGE, Action, sample_action
 from curio.env.generator import RANGES, SceneRanges, generate_scene
 from curio.env.scene import (
+    FRAME_DT,
     HIDDEN_FEATURES,
     MAX_OBJ,
     MAX_STATIC,
@@ -16,6 +17,7 @@ from curio.env.scene import (
 from curio.env.simulate import Trajectory, build_space, scene_statics_array, simulate
 
 __all__ = [
+    "FRAME_DT",
     "HIDDEN_FEATURES",
     "IMPULSE_RANGE",
     "MAX_OBJ",

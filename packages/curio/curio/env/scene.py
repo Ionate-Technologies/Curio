@@ -14,6 +14,8 @@ DT: float = 1.0 / 120.0
 """Physics step. Small enough that the fastest objects move well under one radius per step."""
 RECORD_EVERY: int = 2
 """Physics steps between recorded frames (recorded rate = 60 Hz)."""
+FRAME_DT: float = DT * RECORD_EVERY
+"""Time between two recorded frames; every model predicts state deltas over this interval."""
 T: int = 100
 """Recorded frames per trajectory (frame 0 is the post-impulse initial state)."""
 
