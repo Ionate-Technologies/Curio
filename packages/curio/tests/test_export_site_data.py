@@ -1,0 +1,145 @@
+"""scripts/export_site_data.py: the pieces that decide what the website shows.
+
+Fast checks only (no checkpoints, no datasets): label stripping, the prediction-file layout,
+the calibration-report parser on both report formats, the generic active-loop section and the
+JSON safety of the output.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import sys
+from pathlib import Path
+from types import ModuleType
+
+import numpy as np
+import pytest
+
+from curio.data.replay import simulate_seed
+from curio.eval.runner import LABEL_KEYS
+from curio.models.baselines import ConstantVelocity
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = REPO_ROOT / "scripts" / "export_site_data.py"
+
+
+@pytest.fixture(scope="module")
+def export() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("export_site_data", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["export_site_data"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_model_inputs_carry_no_labels(export: ModuleType) -> None:
+    batch = export.model_inputs(simulate_seed(3))
+    assert not set(batch) & LABEL_KEYS
+    assert set(batch) == {"obs", "mask", "statics", "static_mask", "action"}
+    assert batch["obs"].dtype == np.float32 and batch["obs"].shape[0] == 1
+
+
+def test_rollout_frames_layout(export: ModuleType) -> None:
+    traj = simulate_seed(3)
+    n = int(traj.mask.sum())
+    frames, errors = export.rollout_frames(ConstantVelocity(), traj, history=2)
+    assert len(frames) == len(errors) == traj.obs.shape[0]
+    assert all(len(f) == n and all(len(o) == 3 for o in f) for f in frames)
+    ids = np.flatnonzero(traj.mask)
+    for t in (0, 1):  # copied from the truth
+        assert frames[t] == [
+            [round(float(v), 3) for v in (traj.obs[t, i, 0], traj.obs[t, i, 1], traj.obs[t, i, 4])]
+            for i in ids
+        ]
+        assert errors[t] == 0.0
+    # angle carried forward from the last true frame; constant velocity drifts with time
+    assert all(frames[t][k][2] == frames[1][k][2] for t in range(2, 100) for k in range(n))
+    assert errors[-1] > errors[5] > 0.0
+
+
+def test_scene_stats_counts_onsets(export: ModuleType) -> None:
+    traj = simulate_seed(3)
+    s = export.trajectory_stats(traj)
+    flags = traj.contacts[:, traj.mask]
+    rising = flags & ~np.vstack([np.zeros((1, flags.shape[1]), bool), flags[:-1]])
+    assert s.contact_onsets == int(rising.sum())
+    assert s.n_objects == int(traj.mask.sum())
+    assert s == export.trajectory_stats(simulate_seed(3))  # deterministic
+
+
+OLD_REPORT = """calibration over 60300 real object-steps
+coverage@0.50 0.124  coverage@0.90 0.271 (calibrated = level)
+coverage@0.90 per dim: x 0.225  y 0.299  vx 0.248  vy 0.313
+reliability: 0.10->0.03  0.50->0.12  0.95->0.32
+NLL 222.759 (std floor 0.001)
+Spearman(std, error) 0.859 over 60300 points
+            std range  mean std  mean err  count
+    [0.00064, 0.0568]    0.0202    0.0751   6030
+           [4.77, 48]       8.5      61.9   6030"""
+
+NEW_REPORT = (
+    "calibration over 100 real object-steps\n"
+    "Gaussian mean+-z*std: coverage@0.50 0.200  coverage@0.90 0.400 "
+    "(perfectly calibrated K=5: 0.420 / 0.800)\n"
+    "t predictive mean+-t*sqrt(1+1/K)*std_ddof1: coverage@0.50 0.300  coverage@0.90 0.600 "
+    "(calibrated = level)\n"
+    """Gaussian coverage@0.90 per dim: x 0.1  y 0.2  vx 0.3  vy 0.4
+reliability: 0.10->0.04
+NLL nan (std floor 0.001)
+Spearman(std, error) 0.5 over 100 points"""
+)
+
+
+def test_parse_calibration_old_format(export: ModuleType) -> None:
+    c = export.parse_calibration(OLD_REPORT)
+    assert c["n_points"] == 60300
+    assert c["coverage"] == [
+        {"method": "gaussian", "level": 0.5, "coverage": 0.124},
+        {"method": "gaussian", "level": 0.9, "coverage": 0.271},
+    ]
+    assert c["per_dim_90"] == {"x": 0.225, "y": 0.299, "vx": 0.248, "vy": 0.313}
+    assert c["reliability"][1] == {"level": 0.5, "coverage": 0.12}
+    assert c["nll"] == 222.759 and c["spearman"] == {"rho": 0.859, "n": 60300}
+    assert len(c["bins"]) == 2 and c["bins"][1]["std_hi"] == 48.0
+    assert c["text"] == OLD_REPORT
+
+
+def test_parse_calibration_new_format(export: ModuleType) -> None:
+    c = export.parse_calibration(NEW_REPORT)
+    gauss = [x for x in c["coverage"] if x["method"] == "gaussian"]
+    t = [x for x in c["coverage"] if x["method"] == "t_predictive"]
+    assert [x["reference"] for x in gauss] == [0.42, 0.8] and gauss[0]["reference_k"] == 5
+    assert [x["coverage"] for x in t] == [0.3, 0.6]
+    assert c["per_dim_90"]["vy"] == 0.4
+    assert math.isnan(c["nll"])
+    assert export.clean(c)["nll"] is None
+
+
+def test_active_section_is_generic(export: ModuleType, tmp_path: Path) -> None:
+    strategies = ["random", "disagreement_naive", "info_gain_naive"]
+    cell = {"mean": 1.0, "ci": 0.1, "n": 3}
+    summary = {
+        s: {"mass_rel": {str(b): dict(cell, mean=float(b)) for b in (10, 0, 2)}} for s in strategies
+    }
+    summary["info_gain_naive"]["mass_rel"]["2"]["diff"] = float("nan")
+    doc = {
+        "meta": {"args": {"scenes": 3, "seeds": "0,1", "budget": 10, "out": "x"}, "n_units": 6},
+        "summary": summary,
+    }
+    (tmp_path / "summary.json").write_text(json.dumps(doc))
+    sec = export.active_section(tmp_path, "learned_ensemble")
+    assert sec["strategies"] == strategies and sec["metrics"] == ["mass_rel"]
+    assert [c["budget"] for c in sec["curves"]["random"]["mass_rel"]] == [0, 2, 10]
+    assert sec["seeds"] == [0, 1] and sec["n_units"] == 6 and "out" not in sec["settings"]
+    out = tmp_path / "out.json"
+    export.write_json(out, export.clean(sec))
+    back = json.loads(out.read_text())
+    assert back["curves"]["info_gain_naive"]["mass_rel"][1]["diff"] is None
+
+
+def test_write_json_refuses_nan(export: ModuleType, tmp_path: Path) -> None:
+    with pytest.raises(ValueError):
+        export.write_json(tmp_path / "x.json", {"a": float("nan")})
