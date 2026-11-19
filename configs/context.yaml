@@ -1,0 +1,57 @@
+# Milestone 4: context encoder + z-conditioned graph model, trained end to end on next-state
+# loss over multi-experiment scenes. Train the model and its no-z ablation (same everything,
+# k = 0 always) with:
+#   uv run python scripts/train_context.py --config configs/context.yaml --out runs/ctx --seed 0
+#   uv run python scripts/train_context.py --config configs/context.yaml --out runs/ctx_abl \
+#       --seed 0 --set context.ablate_context=true
+# then score both: uv run python scripts/eval_context.py --checkpoint runs/ctx/best.pt \
+#   --ablation runs/ctx_abl/best.pt --baseline runs/graph/best.pt --json results/m4_eval.json
+name: ctx
+
+model:
+  dynamics:           # must match the warm-start checkpoint (runs/graph/best.pt)
+    hidden_dim: 128
+    n_message_passing: 3
+    radius: 60.0
+    history: 2
+    use_angle: true
+    use_action: true
+  encoder:
+    z_dim: 8
+    hidden_dim: 64
+    frame_stride: 4
+
+data:
+  dir: data
+  train_split: multi_train
+  val_split: multi_val
+
+context:
+  k_max: 10             # eval budgets go up to 10
+  windows_per_scene: 4  # 64 scenes x 4 target windows = 256 windows: halves encoder cost per window
+  ablate_context: false
+  encoder_lr: 1.0e-3
+  val_scenes: 100
+  val_budget: 5
+  warm_start: runs/graph/best.pt   # null: train from scratch (normaliser fitted on multi_train)
+
+train:
+  batch_size: 256       # target windows per step
+  lr: 3.0e-4            # dynamics is warm-started: fine-tune rate
+  min_lr_ratio: 0.05
+  weight_decay: 1.0e-4
+  warmup_steps: 200
+  max_steps: 2500      # equal step budget for the model and its ablation (~0.45 s/step on 4 threads)
+  max_minutes: 28      # safety net only: both runs should stop on max_steps
+  grad_clip: 1.0
+  noise_pos: 0.5        # as configs/graph.yaml
+  noise_vel: 5.0
+  rollout_k: 4
+  curriculum_steps: 0   # warm start already handles K = 4
+  eval_every: 500
+  log_every: 100
+  val_n: 100            # unused here (context.val_scenes); kept for the shared schema
+  val_horizon: 50
+  seed: 0
+  num_threads: 4        # two runs (model + ablation) share 8 threads
+  stats_rows: 4000
