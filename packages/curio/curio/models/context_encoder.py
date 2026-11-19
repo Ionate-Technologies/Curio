@@ -127,6 +127,37 @@ def _per_frame(
     return feats
 
 
+def push_counts(
+    experiments_action: torch.Tensor,
+    mask: torch.Tensor,
+    experiment_mask: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """[B, MAX_OBJ, 3] log1p of (n_pushed, n_unpushed, n_all) per object: the count features
+    the encoder's head sees, recomputed without parameters from `experiments_action` [B, E, 3].
+
+    WHY separate: a learned log-mass variance head needs the same counts (how many times an
+    object was pushed, and whether an unpushed reference experiment exists, decide how well its
+    mass is identified), and `ContextEncoder.forward` does not return them. Same arithmetic as
+    the `pushed`, `unpushed` and `counts` lines in `forward`; E = 0 gives zeros.
+    """
+    b, e = experiments_action.shape[:2]
+    dtype = experiments_action.dtype if experiments_action.is_floating_point() else torch.float32
+    if e == 0:
+        return torch.zeros(b, MAX_OBJ, 3, dtype=dtype, device=experiments_action.device)
+    if experiment_mask is None:
+        experiment_mask = torch.ones(b, e, dtype=torch.bool, device=experiments_action.device)
+    em = experiment_mask.to(torch.bool)
+    mask = mask.to(torch.bool)
+    act = torch.where(em[..., None], experiments_action, 0.0)
+    af = action_features(act.reshape(b * e, 3), dtype).reshape(b, e, MAX_OBJ, 3)
+    pushed = af[..., 0] * em[..., None].to(dtype) * mask[:, None, :].to(dtype)
+    unpushed = em[..., None].to(dtype) * (1.0 - pushed) * mask[:, None, :].to(dtype)
+    n_p = pushed.sum(1)[..., None]
+    n_u = unpushed.sum(1)[..., None]
+    n_all = em.to(dtype).sum(1)[:, None, None].expand(-1, MAX_OBJ, 1)
+    return torch.cat([torch.log1p(n_p), torch.log1p(n_u), torch.log1p(n_all)], dim=-1)
+
+
 class ContextEncoder(nn.Module):
     """Past experiments of one scene -> z [B, MAX_OBJ, z_dim] (see module docstring).
 

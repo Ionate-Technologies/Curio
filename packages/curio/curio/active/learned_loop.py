@@ -62,12 +62,16 @@ def run_learned_loop(
     n_frames: int = T,
     keep_member_predictions: bool = False,
     member_log_mass: list[np.ndarray] | None = None,
+    member_logmass_dist: list[tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> tuple[ActiveRunResult, list[np.ndarray]]:
     """Same as `run_active_loop` (see there). Also returns, per round 0..budget, the members'
     held-out predictions [K, H, F, 6, 8] when `keep_member_predictions` (for calibration;
     empty list otherwise). If `member_log_mass` is a list, each round's member log-masses
     [K, 6] (NaN on padded slots) are appended to it (diagnostics: `ActiveRunResult` only keeps
-    the ensemble mean and the std of mass, not the per-member values)."""
+    the ensemble mean and the std of mass, not the per-member values). If
+    `member_logmass_dist` is a list and the engine's members have a learned log-mass variance
+    head, each round's (mean [K, 6], var [K, 6]) of the members' log-mass Gaussians is appended
+    (calibration of the learned variance; uses no rng, so the protocol is unchanged)."""
     if budget < 1:
         raise ValueError(f"budget must be >= 1, got {budget}")
     pool_seed, strat_seed = (int(s) for s in rng.integers(0, 2**62, size=2))
@@ -92,6 +96,8 @@ def run_learned_loop(
         unc = engine.uncertainty(belief)
         if member_log_mass is not None:
             member_log_mass.append(np.log(belief.mass))
+        if member_logmass_dist is not None and engine.has_logmass_var:
+            member_logmass_dist.append(engine.learned_logmass(belief))
         err = np.abs(est[mask] - truth[mask]).mean(axis=0)
         rel = float(np.mean(np.abs(est[mask, 0] - truth[mask, 0]) / truth[mask, 0]))
         members = heldout_member_predictions(engine, belief, view, heldout)

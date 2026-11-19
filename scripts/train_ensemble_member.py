@@ -11,10 +11,14 @@ So each member here repeats all three stages with its own seed and no shared che
     1. graph dynamics from random init        (configs/graph.yaml)
     2. context encoder, warm-started from 1   (configs/context.yaml)
     3. impulse-response head, continued from 2 (configs/context_impulse.yaml)
+    4. learned log-mass variance head on the frozen result of 3 (configs/context_var.yaml)
 
 Every member gets the same step budget per stage; the wall-clock caps are lifted so that a busy
-machine cannot give members different amounts of training. The member to use is
-`<out>/ctx_imp/last.pt`.
+machine cannot give members different amounts of training. Each stage writes `DONE` when it
+finishes and is skipped on a re-run, so stage 4 can be added to members trained before it
+existed. The member to use is `<out>/ctx_var/last.pt` (`<out>/ctx_imp/last.pt` with
+`--var-steps 0`, which skips stage 4). Stage 4 freezes everything but the new head, so the old
+strategies give identical numbers on either checkpoint; only the `*_learned` strategies need it.
 """
 
 from __future__ import annotations
@@ -41,11 +45,14 @@ def main() -> int:
     p.add_argument("--graph-steps", type=int, default=8000)
     p.add_argument("--ctx-steps", type=int, default=2500)
     p.add_argument("--imp-steps", type=int, default=2000)
+    p.add_argument(
+        "--var-steps", type=int, default=3000, help="stage 4 (log-mass variance head); 0 skips"
+    )
     a = p.parse_args()
 
     common = ["--seed", str(a.seed), "--max-minutes", NO_TIME_CAP]
     threads = ["--set", f"train.num_threads={a.threads}"]
-    graph, ctx, imp = a.out / "graph", a.out / "ctx", a.out / "ctx_imp"
+    graph, ctx, imp, var = a.out / "graph", a.out / "ctx", a.out / "ctx_imp", a.out / "ctx_var"
 
     def stage(script: str, config: str, out: Path, steps: int, extra: list[str]) -> None:
         if (out / "last.pt").exists() and (out / "DONE").exists():
@@ -75,6 +82,14 @@ def main() -> int:
         a.imp_steps,
         ["--set", f"context.warm_start={(ctx / 'best.pt').as_posix()}"],
     )
+    if a.var_steps > 0:
+        stage(
+            "train_context.py",
+            "configs/context_var.yaml",
+            var,
+            a.var_steps,
+            ["--set", f"context.warm_start={(imp / 'last.pt').as_posix()}"],
+        )
     return 0
 
 

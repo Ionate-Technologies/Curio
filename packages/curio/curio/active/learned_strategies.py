@@ -20,6 +20,16 @@ across-member variance, floored at `engine.noise_floor`.
 - `NaiveEnsembleDisagreementStrategy`, `NaiveEnsembleInfoGainStrategy`: the original versions,
   which score by across-member spread alone. Kept as the negative result they produced (both
   lost to random): see their docstrings for why.
+- `LearnedDisagreementStrategy`, `LearnedInfoGainStrategy` (`*_learned`): the same two scores
+  built ONLY on each member's learned predictive log-mass Gaussian (members with
+  `logmass_var_head=True`), total variance = mean of member variances + variance of member
+  means. No prior variance or noise floor is handed to them. The strategies read no push count
+  themselves, but the head they read DOES take the object's push count and a has-reference
+  flag as inputs (next to z), and in distribution its variance is mostly a function of those:
+  within a fixed (count, reference, budget) cell its std varies by only ~15-20% and tracks the
+  real error weakly (Spearman ~0.1). So on the train range both reduce to "push the least-pushed
+  object" until every object has been pushed, like `heuristic`; the driver records how often
+  each pick was a least-pushed object (`frac_least_pushed`) so this can be checked per run.
 """
 
 from __future__ import annotations
@@ -285,3 +295,81 @@ class NaiveEnsembleInfoGainStrategy:
         self, candidates: np.ndarray, context: ExperimentContext, rng: np.random.Generator
     ) -> int:
         return _argmax_ties(self.scores(candidates, context), rng)
+
+
+class LearnedDisagreementStrategy(EnsembleDisagreementStrategy):
+    """`disagreement` with the LEARNED total log-mass variance as its primary term.
+
+    score(a) = V_now[o(a)] + secondary_weight * D(a), V_now = `engine.total_logmass_var`
+    (mean of the members' learned variances + variance of their means) and D the inherited
+    early-frame outcome disagreement. No prior variance or noise floor enters: a never-pushed
+    object ranks first only if the members' heads learned that it is uncertain (the heads see
+    the push count and a has-reference flag as inputs, so in practice they did, mostly from
+    those counts; see the module docstring).
+    Needs members with `logmass_var_head=True` (raises a RuntimeError naming the fix if not).
+    `secondary_weight=0` is the "learned variance only" ablation.
+    """
+
+    name: str = "disagreement_learned"
+
+    def primary(self, candidates: np.ndarray, context: ExperimentContext) -> np.ndarray:
+        """[C] learned total log-mass variance of each candidate's pushed object."""
+        _check_candidates(candidates)
+        v = _engine(context).total_logmass_var(context.belief)
+        return v[candidates[:, 0].astype(np.int64)]
+
+
+class LearnedInfoGainStrategy(EnsembleInfoGainStrategy):
+    """Expected entropy reduction of the LEARNED per-object log-mass Gaussians.
+
+    For candidate a (same horizon = the loop's n_frames, `max_candidates` fixed-seed subset and
+    -inf for unscored candidates as `info_gain`):
+    1. each member k imagines the outcome y_k(a) (`predict_batch`, its own believed mass);
+    2. every member j re-encodes past experiments + (a, y_k(a)) and its head reports a log-mass
+       Gaussian (mu_j, var_j) per object (`engine.logmass_dist_after`; the push counts include
+       the imagined push);
+    3. V_after(a, k)[o] = mean_j var_j[o] + Var_j mu_j[o] (law of total variance);
+    4. EIG(a) = sum over real o of 0.5 * (log V_now[o] - mean_k log V_after(a, k)[o]),
+       V_now = `engine.total_logmass_var(belief)`.
+
+    Step 4 is the Gaussian entropy reduction. Every variance is >= exp(LV_MIN) by construction
+    of the head, so no floor is added. Neighbours hit in the imagined collision are credited by
+    whatever the heads learned from collision evidence in z. Known limits: the outcomes are
+    self-generated, so the "after" member means agree more than they would on real data and
+    V_after is dominated by the learned per-member variance (the intent), but a push that would
+    reveal model error is not rewarded; and since that variance is set mostly by the push counts
+    after the imagined push, the score separates OBJECTS far more than impulses on one object
+    (in-distribution probes: EIG spread ~0.04 within an object vs ~0.16 between objects).
+    Needs members with `logmass_var_head=True`.
+    """
+
+    name: str = "info_gain_learned"
+
+    def scores(self, candidates: np.ndarray, context: ExperimentContext) -> np.ndarray:
+        n = _check_candidates(candidates)
+        eng = _engine(context)
+        belief = context.belief
+        v_now = eng.total_logmass_var(belief)  # raises first on checkpoints without the head
+        idx = self._subset(n)
+        cand = candidates[idx]
+        m = context.mask
+        lengths = {np.asarray(e["obs"]).shape[0] for e in belief.experiments}
+        if lengths and lengths != {self.horizon}:
+            raise ValueError(
+                f"info_gain_learned horizon {self.horizon} != stored experiment length "
+                f"{sorted(lengths)}; set horizon to the loop's n_frames"
+            )
+        roll = eng.predict_batch(
+            belief, context.obs0, m, context.statics, context.static_mask, cand, self.horizon
+        )  # [K, M, H, 6, 8]
+        k, mm = roll.shape[:2]
+        imagined = roll.reshape(k * mm, *roll.shape[2:]).astype(np.float32)
+        acts = np.tile(cand, (k, 1))
+        mu, var = eng.logmass_dist_after(
+            belief, context.statics, context.static_mask, imagined, acts
+        )  # [K_enc, K * M, 6] each
+        v_after = (var.mean(axis=0) + mu.var(axis=0)).reshape(k, mm, -1)  # [K, M, 6]
+        log_after = np.log(v_after[:, :, m]).mean(axis=0)  # [M, n_real]
+        out = np.full(n, -np.inf)
+        out[idx] = 0.5 * (np.log(v_now[m])[None] - log_after).sum(axis=-1)
+        return out

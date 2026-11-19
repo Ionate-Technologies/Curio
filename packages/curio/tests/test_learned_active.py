@@ -176,7 +176,14 @@ def test_no_hidden_labels_reach_engine(scene) -> None:
         n_frames=60,
     )
     assert eng.seen and all(keys == set(EXPERIMENT_KEYS) for keys in eng.seen)
-    assert set(LatentBelief.__dataclass_fields__) == {"z", "mass", "mask", "experiments"}
+    assert set(LatentBelief.__dataclass_fields__) == {
+        "z",
+        "mass",
+        "mask",
+        "experiments",
+        "logmass_mean",  # the learned head's outputs (None without one), never labels
+        "logmass_var",
+    }
 
 
 def test_deterministic_and_matches_reference_loop(scene) -> None:

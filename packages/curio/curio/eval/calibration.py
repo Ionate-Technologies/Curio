@@ -327,3 +327,69 @@ def calibration_report(
             f"{rng:>21} {b['mean_std']:>9.3g} {b['mean_error']:>9.3g} {int(b['count']):>6}"
         )
     return "\n".join(lines)
+
+
+LOGMASS_GROUPS: tuple[str, ...] = ("pushed", "unpushed")
+LOGMASS_SUM_KEYS: tuple[str, ...] = (
+    "n",
+    "in50",
+    "in90",
+    "s",
+    "s_alea",
+    "s_epi",
+    "e2",
+    "abs_e",
+    "nll",
+)
+
+
+def logmass_interval_sums(
+    mean: np.ndarray,
+    var: np.ndarray,
+    true_logm: np.ndarray,
+    mask: np.ndarray,
+    pushed: np.ndarray,
+) -> dict[str, float]:
+    """Sums, per group g in {pushed, unpushed}, scoring an ensemble of learned log-mass
+    Gaussians (member means `mean` [K, O] and variances `var` [K, O]) against the true log-mass
+    `true_logm` [O] (evaluation only) over real objects (`mask` [O]); `pushed` [O] bool splits
+    the groups. Keys `<key>_<g>` for key in `LOGMASS_SUM_KEYS`:
+
+    n; in50 / in90: |e| <= z * s for the central 50% / 90% Gaussian interval, e = true - mu,
+    mu = mean_k mean, V = mean_k var + var_k mean (moment-matched mixture), s = sqrt(V);
+    s; s_alea = sqrt(mean_k var) (the heads' own part); s_epi = std_k mean (member spread);
+    e2; abs_e; nll = 0.5 log(2 pi V) + e^2 / (2 V).
+
+    Sums rather than means so units (scenes, rounds) pool exactly; divide by n to read them.
+    Calibrated: in50/n ~ 0.5, in90/n ~ 0.9, sqrt(e2/n) ~ s/n.
+    """
+    mean = np.asarray(mean, dtype=np.float64)
+    var = np.asarray(var, dtype=np.float64)
+    m = np.asarray(mask, dtype=bool)
+    p = np.asarray(pushed, dtype=bool)
+    if mean.shape != var.shape or mean.ndim != 2 or mean.shape[1] != m.size:
+        raise ValueError(f"mean/var must be [K, {m.size}], got {mean.shape} {var.shape}")
+    mu = mean.mean(axis=0)
+    v_alea = var.mean(axis=0)
+    v_epi = mean.var(axis=0)
+    v_tot = v_alea + v_epi
+    e = np.asarray(true_logm, dtype=np.float64) - mu
+    out: dict[str, float] = {}
+    z50, z90 = _gaussian_z(0.5), _gaussian_z(0.9)
+    for g, sel in (("pushed", m & p), ("unpushed", m & ~p)):
+        if not sel.any():
+            for key in LOGMASS_SUM_KEYS:
+                out[f"{key}_{g}"] = 0.0
+            continue
+        vv, ee = v_tot[sel], e[sel]
+        s = np.sqrt(vv)
+        out[f"n_{g}"] = float(sel.sum())
+        out[f"in50_{g}"] = float((np.abs(ee) <= z50 * s).sum())
+        out[f"in90_{g}"] = float((np.abs(ee) <= z90 * s).sum())
+        out[f"s_{g}"] = float(s.sum())
+        out[f"s_alea_{g}"] = float(np.sqrt(v_alea[sel]).sum())
+        out[f"s_epi_{g}"] = float(np.sqrt(v_epi[sel]).sum())
+        out[f"e2_{g}"] = float((ee**2).sum())
+        out[f"abs_e_{g}"] = float(np.abs(ee).sum())
+        out[f"nll_{g}"] = float((0.5 * np.log(2.0 * np.pi * vv) + ee**2 / (2.0 * vv)).sum())
+    return out

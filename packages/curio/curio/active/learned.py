@@ -26,6 +26,15 @@ so on an object that was never pushed every member reads the same population-ave
 its learned prior z, and the spread there is ~0 exactly where the uncertainty is largest. The
 strategies therefore use `prior_logmass_var` (the variance of log-mass under the scene
 generator) for unpushed objects and the member spread only for pushed ones (`n_pushes`).
+
+Learned alternative (members with `logmass_var_head=True`, stage 4 of
+`scripts/train_ensemble_member.py`): each member reports its OWN predictive Gaussian of
+log-mass per object, learned from data, wide on a never-pushed object without being told the
+mass range. The belief then also holds every member's mean and variance (`logmass_mean`,
+`logmass_var`), `total_logmass_var` is the law of total variance over the equal-weight mixture
+(mean of member variances + variance of member means), and `logmass_dist_after` re-encodes an
+imagined experiment to ask how those distributions would move. Only the `*_learned`
+strategies use these; nothing here changes what the old strategies see.
 """
 
 from __future__ import annotations
@@ -41,7 +50,14 @@ import torch
 from curio.active.engines import EXPERIMENT_KEYS, Experiment
 from curio.env.generator import RANGES
 from curio.env.scene import MAX_OBJ
+from curio.models.context_encoder import push_counts
 from curio.models.latent_dynamics import LatentDynamics
+
+NO_VAR_HEAD_MESSAGE: str = (
+    "strategy needs members with a learned log-mass variance head (logmass_var_head=True); "
+    "these checkpoints have none: train stage 4 with configs/context_var.yaml "
+    "(scripts/train_ensemble_member.py --var-steps)"
+)
 
 
 def prior_logmass_variance(preset: str = "train") -> float:
@@ -92,6 +108,11 @@ class LatentBelief:
     """[MAX_OBJ] bool real objects."""
     experiments: tuple[dict[str, np.ndarray], ...] = field(default=())
     """The experiments z was inferred from (observation keys only), oldest first."""
+    logmass_mean: np.ndarray | None = None
+    """[K, MAX_OBJ] each member's learned mean of log-mass (NaN on padding); None when the
+    members have no log-mass variance head."""
+    logmass_var: np.ndarray | None = None
+    """[K, MAX_OBJ] each member's learned variance of log-mass (NaN on padding); None likewise."""
 
 
 def _t(x: np.ndarray, dtype: torch.dtype = torch.float32) -> torch.Tensor:
@@ -148,7 +169,15 @@ class LatentEnsembleEngine:
                     "head; it predicts mass 1.0 for everything)"
                 )
             m.eval()
+        heads = [bool(getattr(m, "logmass_var_head", False)) for m in members]
+        if any(heads) and not all(heads):
+            raise ValueError(
+                f"members mix checkpoints with and without a log-mass variance head ({heads}); "
+                "train stage 4 for every member or use none"
+            )
         self.members = list(members)
+        self.has_logmass_var = all(heads)
+        # Used only by the old (prior-variance) strategies; the *_learned ones never read them.
         self.prior_logmass_var = float(prior_logmass_var)
         self.noise_floor = float(noise_floor)
 
@@ -186,11 +215,27 @@ class LatentEnsembleEngine:
                 for mem, z in zip(self.members, zs, strict=True)
             ]
         )
+        lm_mean = lm_var = None
+        if self.has_logmass_var:
+            if exps:
+                acts = _t(np.stack([np.asarray(e["action"]) for e in exps]))[None]
+            else:
+                acts = torch.zeros(1, 0, 3)
+            counts = push_counts(acts, _t(m, torch.bool)[None])
+            dists = [
+                mem.logmass_dist(z, obs, counts) for mem, z in zip(self.members, zs, strict=True)
+            ]
+            mu = np.stack([d[0][0].double().numpy() for d in dists])
+            var = np.stack([d[1][0].double().numpy() for d in dists])
+            lm_mean = np.where(m[None], mu, np.nan)
+            lm_var = np.where(m[None], var, np.nan)
         return LatentBelief(
             z=np.stack([z[0].double().numpy() for z in zs]),
             mass=np.where(m[None], mass, np.nan),
             mask=m,
             experiments=exps,
+            logmass_mean=lm_mean,
+            logmass_var=lm_var,
         )
 
     @torch.no_grad()
@@ -296,7 +341,65 @@ class LatentEnsembleEngine:
         out[~belief.mask] = 0.0
         return out
 
+    # --- learned log-mass distribution -------------------------------------------------------
+
+    def learned_logmass(self, belief: LatentBelief) -> tuple[np.ndarray, np.ndarray]:
+        """(mean [K, MAX_OBJ], var [K, MAX_OBJ]) of every member's learned log-mass Gaussian.
+        Raises a RuntimeError naming the fix when the members have no variance head."""
+        if belief.logmass_mean is None or belief.logmass_var is None:
+            raise RuntimeError(NO_VAR_HEAD_MESSAGE)
+        return belief.logmass_mean, belief.logmass_var
+
+    def total_logmass_var(self, belief: LatentBelief) -> np.ndarray:
+        """[MAX_OBJ] total predictive variance of log-mass, 0 on padding: the law of total
+        variance over the equal-weight mixture of the K member Gaussians,
+        V = mean_k var_k + (1/K) sum_k (mean_k - mean_bar)^2 (unidentified/aleatoric part +
+        epistemic part). No prior is handed in: a never-pushed object is wide only if the
+        heads learned so.
+
+        Caveat (kept as specified so every consumer uses one definition): the head's target is
+        noise-free, so var_k estimates member k's OWN squared error, which already contains its
+        disagreement with the others; as the predictive variance of the mixture mean this V is
+        then 2 Var_k(mean_k) too wide. That is negligible on never-pushed objects (member means
+        agree to ~0.016 std) and over-disperses pushed ones; `scripts/check_logmass_var.py`
+        reports the mixture-mean error variance mean_k var_k - Var_k(mean_k) beside it."""
+        mean, var = self.learned_logmass(belief)
+        tot = var.mean(axis=0) + mean.var(axis=0)
+        return np.where(belief.mask, tot, 0.0)
+
     # --- imagined context (info gain) --------------------------------------------------------
+
+    def _after_inputs(
+        self,
+        belief: LatentBelief,
+        imagined_obs: np.ndarray,
+        actions: np.ndarray,
+        horizon: int | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """(experiments obs [N, E+1, H, 6, 8], actions [N, E+1, 3], mask [N, 6]): the belief's
+        experiments plus imagined experiment n, for a batched re-encode (see `log_mass_after`)."""
+        n = imagined_obs.shape[0]
+        past = belief.experiments
+        if horizon is None:
+            horizon = imagined_obs.shape[1]
+            lengths = {np.asarray(e["obs"]).shape[0] for e in past}
+            if lengths and lengths != {horizon}:
+                raise ValueError(
+                    f"imagined experiments have {horizon} frames but the stored ones have "
+                    f"{sorted(lengths)}; imagine full-length experiments (set the strategy "
+                    "horizon to the loop's n_frames)"
+                )
+        img = _t(imagined_obs[:, :horizon])[:, None]  # [N, 1, H, 6, 8]
+        img_a = _t(actions)[:, None]
+        if past:
+            p_obs = _t(np.stack([e["obs"][:horizon] for e in past]))[None].expand(n, -1, -1, -1, -1)
+            p_act = _t(np.stack([e["action"] for e in past]))[None].expand(n, -1, -1)
+            obs = torch.cat([p_obs, img], dim=1)
+            act = torch.cat([p_act, img_a], dim=1)
+        else:
+            obs, act = img, img_a
+        mk = _t(belief.mask, torch.bool)[None].expand(n, -1)
+        return obs, act, mk
 
     @torch.no_grad()
     def log_mass_after(
@@ -319,34 +422,43 @@ class LatentEnsembleEngine:
         One encoder call per member, batch N.
         """
         n = imagined_obs.shape[0]
-        mask = belief.mask
-        past = belief.experiments
-        if horizon is None:
-            horizon = imagined_obs.shape[1]
-            lengths = {np.asarray(e["obs"]).shape[0] for e in past}
-            if lengths and lengths != {horizon}:
-                raise ValueError(
-                    f"imagined experiments have {horizon} frames but the stored ones have "
-                    f"{sorted(lengths)}; imagine full-length experiments (set the strategy "
-                    "horizon to the loop's n_frames)"
-                )
-        img = _t(imagined_obs[:, :horizon])[:, None]  # [N, 1, H, 6, 8]
-        img_a = _t(actions)[:, None]
-        if past:
-            p_obs = _t(np.stack([e["obs"][:horizon] for e in past]))[None].expand(n, -1, -1, -1, -1)
-            p_act = _t(np.stack([e["action"] for e in past]))[None].expand(n, -1, -1)
-            obs = torch.cat([p_obs, img], dim=1)
-            act = torch.cat([p_act, img_a], dim=1)
-        else:
-            obs, act = img, img_a
+        obs, act, mk = self._after_inputs(belief, imagined_obs, actions, horizon)
         st = _t(statics)[None].expand(n, -1, -1)
         sm = _t(static_mask, torch.bool)[None].expand(n, -1)
-        mk = _t(mask, torch.bool)[None].expand(n, -1)
         out = []
         for mem in self.members:
             z = mem.infer_z(obs, act, st, mk, sm)
             out.append(torch.log(mem.mass_estimate(z, obs[:, 0, 0])).double().numpy())
         return np.stack(out)
+
+    @torch.no_grad()
+    def logmass_dist_after(
+        self,
+        belief: LatentBelief,
+        statics: np.ndarray,
+        static_mask: np.ndarray,
+        imagined_obs: np.ndarray,
+        actions: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """(mean [K_enc, N, 6], var [K_enc, N, 6]) of the learned log-mass Gaussian each member
+        j would hold after the belief's experiments PLUS imagined experiment n (`imagined_obs`
+        [N, F, 6, 8], full-length like the stored ones; `actions` [N, 3]). The push counts
+        include the imagined push, so the head sees that object pushed once more. One encoder
+        call per member, batch N. Padded slots hold whatever the head outputs; callers mask."""
+        if not self.has_logmass_var:
+            raise RuntimeError(NO_VAR_HEAD_MESSAGE)
+        n = imagined_obs.shape[0]
+        obs, act, mk = self._after_inputs(belief, imagined_obs, actions, None)
+        st = _t(statics)[None].expand(n, -1, -1)
+        sm = _t(static_mask, torch.bool)[None].expand(n, -1)
+        counts = push_counts(act, mk)
+        means, variances = [], []
+        for mem in self.members:
+            z = mem.infer_z(obs, act, st, mk, sm)
+            mean, var = mem.logmass_dist(z, obs[:, 0, 0], counts)
+            means.append(mean.double().numpy())
+            variances.append(var.double().numpy())
+        return np.stack(means), np.stack(variances)
 
     @torch.no_grad()
     def log_mass_now(self, belief: LatentBelief, horizon: int | None = None) -> np.ndarray:

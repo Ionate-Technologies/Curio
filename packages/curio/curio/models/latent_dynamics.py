@@ -16,6 +16,8 @@ Public API for the active loop:
     # from the PRE-impulse scene state (needs a checkpoint with impulse_head=True):
     post, states = model.predict_experiment(pre_obs, statics, action, n_steps, mask, static_mask, z)
     mass = model.mass_estimate(z, obs)                         # [B, MAX_OBJ] believed mass
+    # with logmass_var_head=True: each member's own predictive distribution of log-mass
+    mean_logm, var_logm = model.logmass_dist(z, obs, push_counts(actions, mask))  # [B, O] each
 
 Impulse-response head (`impulse_head=True`). Frame 0 of every experiment is recorded AFTER the
 impulse, so the plain dynamics model never has to know a mass: the pushed object's launch
@@ -29,10 +31,25 @@ It is trained label-free by `curio.train.context_trainer` on the observed launch
 target experiments. Ensembles: M models trained with different seeds give M mass estimates
 (and M predicted trajectories) per object; their spread is the uncertainty signal Milestone 5
 needs, at M times the cost, with no change to this module.
+
+Learned log-mass variance head (`logmass_var_head=True`, needs the impulse head). The point
+head above is a regressor: on an object that was never pushed every member reads the same
+population-average mass, so the across-member spread is ~0 exactly where the error is largest.
+This head gives each member its OWN predictive distribution of log-mass, N(-ell, s^2), from
+[z, shape, size, log1p(times pushed), has-reference] (`logmass_count_features`). It
+is trained label-free (`context_trainer.logmass_nll`) by the Gaussian likelihood of the
+observed launch-velocity change of held-out target experiments,
+y = log((dv_obs . J) / |J|^2) = -log m. Both its inputs z and the point head's mean are
+DETACHED, and it is trained on frozen members (`context.var_only`), so it never changes z,
+`inv_mass`, `mass_estimate` or any prediction: old strategies give identical numbers on a
+checkpoint with the head. `ell` = the point head's log inverse mass plus a learned offset (the
+relative-error loss biases the point head's mean on unidentified objects); the log-variance is
+squashed into [LV_MIN, LV_MAX] so it can neither collapse nor explode.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -45,6 +62,26 @@ from curio.models.base import rollout_states
 from curio.models.context_encoder import ContextEncoder
 from curio.models.graph_dynamics import GraphDynamics
 from curio.train.features import action_features
+
+LV_MIN: float = math.log(1e-4)
+"""Smallest log-variance of log-mass (std 0.01, the old engine's `noise_floor`): the
+measurement itself is ~1e-7 relative, so this floor is only for numerical safety."""
+LV_MAX: float = math.log(4.0)
+"""Largest log-variance of log-mass (std 2.0, mass off by a factor e^2 at one std): far wider
+than any mass range seen, so the bound never decides what an unpushed object gets."""
+LOGMASS_COUNT_FEATURES: int = 2
+"""(log1p n_pushed, 1[n_unpushed > 0]) per object, from `context_encoder.push_counts`.
+
+WHY not all three counts: how well a mass is identified depends on how often the object was
+pushed and on whether an unpushed reference experiment exists (pre-impulse velocities agree to
+~1e-5, so only its presence matters). The total experiment count carries nothing more, and with
+it the head's never-pushed width drifted with the context size (std 0.36 at b=2, 0.47 at b=10)
+while the real error stayed flat at ~0.40."""
+
+
+def logmass_count_features(counts: torch.Tensor) -> torch.Tensor:
+    """[..., 2] head inputs (log1p n_pushed, has-reference) from `push_counts` [..., 3]."""
+    return torch.cat([counts[..., 0:1], (counts[..., 1:2] > 0).to(counts.dtype)], dim=-1)
 
 
 class LatentDynamics(nn.Module):
@@ -59,6 +96,7 @@ class LatentDynamics(nn.Module):
         dynamics: Mapping[str, Any] | None = None,
         encoder: Mapping[str, Any] | None = None,
         impulse_head: bool = False,
+        logmass_var_head: bool = False,
     ) -> None:
         super().__init__()
         enc_kw = dict(encoder or {})
@@ -75,6 +113,20 @@ class LatentDynamics(nn.Module):
             self.inv_mass_head = nn.Linear(self.encoder.z_dim + 2, 1)
             nn.init.zeros_(self.inv_mass_head.weight)
             nn.init.zeros_(self.inv_mass_head.bias)
+        self.logmass_var_head = bool(logmass_var_head)
+        if self.logmass_var_head:
+            if not self.impulse_head:
+                raise ValueError("logmass_var_head=True needs impulse_head=True")
+            # Zero-init last layer: offset 0 (mean = the point head) and log-variance at the
+            # midpoint of [LV_MIN, LV_MAX] (std ~0.14), neither the prior nor small, so any
+            # move toward wide (unpushed) or narrow (pushed) is learned.
+            self.logmass_var_net = nn.Sequential(
+                nn.Linear(self.encoder.z_dim + 2 + LOGMASS_COUNT_FEATURES, 32),
+                nn.SiLU(),
+                nn.Linear(32, 2),
+            )
+            nn.init.zeros_(self.logmass_var_net[2].weight)
+            nn.init.zeros_(self.logmass_var_net[2].bias)
 
     @property
     def z_dim(self) -> int:
@@ -87,15 +139,54 @@ class LatentDynamics(nn.Module):
         }
         if self.impulse_head:  # omitted when False so old checkpoints' kwargs stay identical
             out["impulse_head"] = True
+        if self.logmass_var_head:  # same: omitted when False
+            out["logmass_var_head"] = True
         return out
 
-    def inv_mass(self, z: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
-        """Positive inverse mass [B, MAX_OBJ] from z [B, MAX_OBJ, z_dim] and the observable shape
-        and size in `obs` [B, MAX_OBJ, 8] (any frame: they never change)."""
+    def log_inv_mass(self, z: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
+        """Log inverse mass [B, MAX_OBJ] (clamped to [-6, 6]) from z [B, MAX_OBJ, z_dim] and the
+        observable shape and size in `obs` [B, MAX_OBJ, 8] (any frame: they never change)."""
         if not self.impulse_head:
             raise RuntimeError("this checkpoint has no impulse-response head (impulse_head=False)")
         x = torch.cat([z, obs[..., 6:7], obs[..., 7:8] / 30.0], dim=-1)
-        return torch.exp(self.inv_mass_head(x).squeeze(-1).clamp(-6.0, 6.0))
+        return self.inv_mass_head(x).squeeze(-1).clamp(-6.0, 6.0)
+
+    def inv_mass(self, z: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
+        """Positive inverse mass [B, MAX_OBJ] = exp(`log_inv_mass`)."""
+        return torch.exp(self.log_inv_mass(z, obs))
+
+    def logmass_head(
+        self,
+        z: torch.Tensor,
+        obs: torch.Tensor,
+        counts: torch.Tensor,
+        mean_offset: bool = True,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """(ell [B, O], log_var [B, O]): mean of log INVERSE mass and log-variance of log-mass.
+
+        `counts` [B, O, 3] = `push_counts(...)` of the experiments z was inferred from. z and the
+        point head's output are detached: the NLL trains this head only. `mean_offset=False`
+        drops the learned offset (mean = the point head; the variance then absorbs its bias).
+        """
+        if not self.logmass_var_head:
+            raise RuntimeError(
+                "this checkpoint has no learned log-mass variance head (logmass_var_head=False)"
+            )
+        feats = logmass_count_features(counts.to(z.dtype))
+        x = torch.cat([z.detach(), obs[..., 6:7], obs[..., 7:8] / 30.0, feats], dim=-1)
+        raw = self.logmass_var_net(x)
+        offset = raw[..., 0] if mean_offset else raw[..., 0] * 0.0
+        ell = (self.log_inv_mass(z, obs).detach() + offset).clamp(-6.0, 6.0)
+        log_var = LV_MIN + (LV_MAX - LV_MIN) * torch.sigmoid(raw[..., 1])
+        return ell, log_var
+
+    def logmass_dist(
+        self, z: torch.Tensor, obs: torch.Tensor, counts: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """(mean, variance) of log-mass [B, O] under this member's learned predictive Gaussian.
+        log m = -log(1/m), so the variance of log inverse mass is the variance of log-mass."""
+        ell, log_var = self.logmass_head(z, obs, counts)
+        return -ell, torch.exp(log_var)
 
     def mass_estimate(self, z: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
         """Believed mass [B, MAX_OBJ] = 1 / inv_mass (meaningless on padded slots)."""
