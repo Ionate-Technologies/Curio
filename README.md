@@ -9,17 +9,16 @@ scenes better, than one that experiments at random?** Everything is 2D, state-ba
 and small enough to run on a laptop CPU. Curio is an open research project by
 [Ionate Technologies](https://ionatetechnologies.com).
 
-**Status:** Milestone 1 is done: the physics playground, the dataset generator and the reference
-baselines (constant velocity and oracle), with the evaluation script. Milestone 2 is in progress:
-the shared training infrastructure (`curio/train/`: features, normalisation, noise injection,
-multi-step loss, checkpoints) and the MLP baseline are in, and checkpoints are scored by
-`scripts/eval.py --checkpoint`. Milestone 3's graph dynamics model
-(`curio/models/graph_dynamics.py`, `configs/graph.yaml`) is implemented and trained with the same
-trainer. Milestone 4's context encoder (`curio/models/context_encoder.py`) and the bundled
-encoder + z-conditioned graph model (`curio/models/latent_dynamics.py`) are implemented and
-trained end to end by `curio/train/context_trainer.py` (`configs/context.yaml`); its gate is
-scored by `scripts/eval_context.py` (see "Milestone 4 gate" below). Later milestones exist only
-as typed interface stubs that raise `NotImplementedError`.
+**Status:** Milestones 1-4 are implemented and Milestone 5 has a first, small-scale result.
+The playground, datasets (single- and multi-experiment) and baselines (constant velocity,
+oracle, fitted engine, MLP) are in; the graph dynamics model beats the MLP on every split,
+including the more-objects split; the context encoder plus impulse-response head passes the
+Milestone 4 gate at a budget of 10 experiments (see "Milestone 4 gate"). For Milestone 5, the
+active loop, the strategies and a 5-member learned ensemble exist, but the first comparison
+(65 scenes, one seed, members sharing a warm start) is a negative result: ensemble disagreement
+and information gain both do worse than random, and only the hand-written heuristic beats it
+(see "Milestone 5: first active-loop result"). The full 5 seeds x 500 scenes comparison has not
+been run. Milestone 6 (write-up and site) is not started.
 
 ## Quickstart
 
@@ -234,6 +233,33 @@ also reports the launch-velocity error, the head's mass estimate against the tru
 only) split by whether the object was pushed in the context, and the rollout error when starting
 from the predicted post-impulse frame 0; `--compare` puts an earlier run's numbers alongside.
 
+## Milestone 5: first active-loop result
+
+The loop (`curio/active/loop.py`) talks to an inference engine (`curio/active/engines.py`) that
+never sees hidden labels or the simulator; Pymunk runs only the chosen experiment. Two engines
+exist: the fitted engine, and a learned ensemble of `LatentDynamics` members
+(`curio/active/learned.py`).
+
+```bash
+# Fitted engine as the model: random vs heuristic vs expected-information
+uv run python scripts/run_active.py --scenes 48 --budget 10   --strategies random,heuristic,expected_info --workers 8 --max-sims 600 --out results/active/run
+uv run python scripts/plot_active.py --run results/active/run --out results/active/run/headline.png
+
+# Learned ensemble as the model: random, heuristic, disagreement, information gain
+uv run python scripts/run_active_learned.py --help
+```
+
+Every table is written to `summary.txt` / `summary.json` in the run directory; no numbers are
+typed here. What the first learned-ensemble run showed, and why it should not be read as final:
+
+- Disagreement and information gain were both worse than random on mass error and held-out
+  rollout error, and information gain was the worst. The heuristic beat random at small budgets.
+- The ensemble is badly over-confident (its 90% intervals cover well under half of held-out
+  outcomes), so the strategies chase small differences between members and keep re-pushing the
+  same objects while others are never pushed. Members shared one warm start and four of the five
+  were trained for about half the steps, which is the suspected cause and is untested.
+- Scale: 65 scenes, one seed, budget 10. The planned comparison is 5 seeds x 500 scenes.
+
 ## Repository map
 
 ```text
@@ -241,9 +267,10 @@ packages/curio/curio/        the Python package (uv workspace member)
   env/                       scene generation, Pymunk simulation, actions, Pygame viewer
   data/                      splits, .npz shard writer/reader, replay JSON
   models/                    shared dynamics contract (base.py), baselines, MLP, graph
-                             dynamics, context encoder + latent dynamics; stub: ensemble
-  active/                    candidate impulses, selection strategies, active loop (stubs)
-  eval/                      metrics, eval runner; stubs: probes, calibration, failure gallery
+                             dynamics, context encoder + latent dynamics, fitted engine, ensemble
+  active/                    candidates, strategies, active loop, fitted and learned engines
+  train/                     features, normalisation, trainers (dynamics and context)
+  eval/                      metrics, eval runner, probes, calibration, failure gallery
   utils/                     seeding, normalisation, config loading
 packages/curio/tests/        pytest suite
 configs/                     dataset defaults and documented split ranges
