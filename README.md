@@ -15,7 +15,11 @@ the shared training infrastructure (`curio/train/`: features, normalisation, noi
 multi-step loss, checkpoints) and the MLP baseline are in, and checkpoints are scored by
 `scripts/eval.py --checkpoint`. Milestone 3's graph dynamics model
 (`curio/models/graph_dynamics.py`, `configs/graph.yaml`) is implemented and trained with the same
-trainer. Later milestones exist only as typed interface stubs that raise `NotImplementedError`.
+trainer. Milestone 4's context encoder (`curio/models/context_encoder.py`) and the bundled
+encoder + z-conditioned graph model (`curio/models/latent_dynamics.py`) are implemented and
+trained end to end by `curio/train/context_trainer.py` (`configs/context.yaml`); its gate is
+scored by `scripts/eval_context.py` (see "Milestone 4 gate" below). Later milestones exist only
+as typed interface stubs that raise `NotImplementedError`.
 
 ## Quickstart
 
@@ -42,6 +46,24 @@ uv run python scripts/eval.py --split all --checkpoint runs/mlp/best.pt
 # Graph dynamics model (Milestone 3; ~25 min cap), scored next to the MLP
 uv run python scripts/train.py --config configs/graph.yaml --out runs/graph --seed 0
 uv run python scripts/eval.py --split all --checkpoint runs/mlp/best.pt --checkpoint runs/graph/best.pt
+# Milestone 4: context encoder + z-conditioned graph model, warm-started from runs/graph, and
+# its no-z ablation (same architecture, data and steps, z fixed to the learned prior)
+uv run python scripts/train_context.py --config configs/context.yaml --out runs/ctx --seed 0
+uv run python scripts/train_context.py --config configs/context.yaml --out runs/ctx_abl --seed 0 \
+    --set context.ablate_context=true
+uv run python scripts/eval_context.py --checkpoint runs/ctx/best.pt --ablation runs/ctx_abl/best.pt \
+    --baseline runs/graph/best.pt --json results/m4_eval.json
+# ... plus the impulse-response head (inverse mass from z, trained on observed launch velocities),
+# continued from the runs above for the same extra steps, scored against the first run
+# (last.pt for both: best.pt is picked on rollout error alone and can predate the head's training)
+uv run python scripts/train_context.py --config configs/context_impulse.yaml --out runs/ctx_imp \
+    --seed 0
+uv run python scripts/train_context.py --config configs/context_impulse.yaml \
+    --out runs/ctx_imp_abl --seed 0 --set context.ablate_context=true \
+    --set context.warm_start=runs/ctx_abl/best.pt
+uv run python scripts/eval_context.py --checkpoint runs/ctx_imp/last.pt \
+    --ablation runs/ctx_imp_abl/last.pt --baseline runs/graph/best.pt \
+    --compare results/m4_eval.json --json results/m4_impulse_eval.json
 
 # Look at a scene
 uv run python scripts/view_scene.py --seed 3
@@ -175,14 +197,51 @@ objects and from static segments, using relative geometry only (no absolute posi
 aggregation and the same features, normaliser, noise and multi-step loss as the MLP; it is
 permutation-equivariant and has no notion of object count (design notes in its module docstring).
 
+## Milestone 4 gate
+
+The gate asks two things of the latent z: a linear probe from z to the true properties gives
+held-out R^2 clearly above zero for mass (aim >= 0.8), and conditioning on z lowers rollout
+error against a no-z model trained just as long on the same data. Regenerate every number with
+the three Milestone 4 commands in the Quickstart; `scripts/eval_context.py` prints the tables
+and writes them with `--json`. What it reports, per test split (`multi_test_id` and the four
+`multi_test_ood_*`) and per context budget B in {0, 1, 2, 3, 5, 10}:
+
+- z is inferred from the first B experiments of each scene (the stored random actions, i.e. the
+  "random strategy"); experiments 10-15 are held-out targets rolled out 50 steps from frame 0.
+- Rollout position error @1/5/10/50 (mean, and median @50) for the z-model at each B, the no-z
+  ablation (`runs/ctx_abl`) and the original Milestone 3 graph model (`runs/graph`).
+- Linear probes (`curio.eval.probes`) for mass, log-mass, friction and elasticity, fitted on z of
+  `multi_val` scenes at the same B and scored on the test scenes: held-out R^2, scene-bootstrap
+  95% CI and a shuffled-label control; plus mass R^2 on objects pushed at least once in the
+  context vs never pushed (an unpushed object reveals its mass only through collisions).
+
+The z-model is `ContextEncoder` (per object and experiment: a temporal conv over every 4th
+frame of its velocity, velocity change and contact geometry, plus its impulse and an explicit
+inverse-mass estimate from the frame-0 velocity jump; a DeepSets round over the other objects;
+count-aware mean pooling over experiments, split by pushed / not pushed; exactly the learned
+prior with no context) feeding `GraphDynamics(z_dim=8)`, trained only on the next-state
+multi-step loss with k ~ U{0..10} context experiments and different target experiments of the
+same scene. Hidden labels are read only by the probe.
+
+Frame 0 of every experiment is recorded after the impulse, so the next-state loss alone never
+needs a mass. The active loop does: it must predict a candidate action's outcome from the
+scene's pre-impulse state, where an impulse J changes the pushed object's velocity by J / m.
+`configs/context_impulse.yaml` adds an impulse-response head (`LatentDynamics.inv_mass`,
+`apply_impulse`, `predict_experiment`, `mass_estimate`) trained on the target experiment's
+observed launch velocity (the pre-impulse velocity is the same object's frame-0 velocity in an
+experiment where it was not pushed; no labels). For such checkpoints `scripts/eval_context.py`
+also reports the launch-velocity error, the head's mass estimate against the true mass (scoring
+only) split by whether the object was pushed in the context, and the rollout error when starting
+from the predicted post-impulse frame 0; `--compare` puts an earlier run's numbers alongside.
+
 ## Repository map
 
 ```text
 packages/curio/curio/        the Python package (uv workspace member)
   env/                       scene generation, Pymunk simulation, actions, Pygame viewer
   data/                      splits, .npz shard writer/reader, replay JSON
-  models/                    shared dynamics contract (base.py), baselines; stubs: MLP,
-                             graph dynamics, context encoder, ensemble
+  models/                    shared dynamics contract (base.py), baselines, MLP, graph
+                             dynamics, context encoder + latent dynamics; stub: ensemble
   active/                    candidate impulses, selection strategies, active loop (stubs)
   eval/                      metrics, eval runner; stubs: probes, calibration, failure gallery
   utils/                     seeding, normalisation, config loading

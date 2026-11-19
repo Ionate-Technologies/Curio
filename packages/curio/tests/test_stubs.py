@@ -16,17 +16,13 @@ import torch
 from torch import nn
 
 from curio.active.candidates import N_CANDIDATES, propose_candidates
-from curio.active.loop import ActiveRunResult, run_active_loop
+from curio.active.loop import ActiveRunResult
 from curio.active.strategies import (
-    DisagreementStrategy,
     ExperimentContext,
-    HeuristicStrategy,
-    InfoGainStrategy,
     RandomStrategy,
     Strategy,
 )
 from curio.env.actions import IMPULSE_RANGE
-from curio.env.generator import generate_scene
 from curio.env.scene import MAX_OBJ, MAX_STATIC, OBS_DIM
 from curio.models.base import DynamicsModel, check_delta_shape, check_inputs
 from curio.models.context_encoder import ContextEncoder
@@ -75,19 +71,11 @@ def _stub_calls() -> list[tuple[str, Callable[[], object]]]:
     obs, st, act = _inputs()
     mask = torch.ones(B, MAX_OBJ, dtype=torch.bool)
     exp_obs = torch.zeros(B, 1, 5, MAX_OBJ, OBS_DIM)
-    cands = propose_candidates(np.random.default_rng(0), 3, 8)
-    ctx, rng = _context(), np.random.default_rng(0)
     return [
-        ("Milestone 4", lambda: ContextEncoder()(exp_obs, torch.zeros(B, 1, 3), st, mask)),
-        ("Milestone 4", lambda: ContextEncoder().prior(B)),
         (
-            "Milestone 4",
+            "Milestone 5",
             lambda: ContextEncoder().posterior(exp_obs, torch.zeros(B, 1, 3), st, mask),
         ),
-        ("Milestone 5", lambda: HeuristicStrategy().select(cands, ctx, rng)),
-        ("Milestone 5", lambda: DisagreementStrategy().select(cands, ctx, rng)),
-        ("Milestone 5", lambda: InfoGainStrategy().select(cands, ctx, rng)),
-        ("Milestone 5", lambda: run_active_loop(generate_scene(0), RandomStrategy(), 3, rng)),
     ]
 
 
@@ -185,7 +173,8 @@ def test_random_strategy() -> None:
 def test_context_and_result_types() -> None:
     assert _context().n_objects == 3
     assert "hidden" not in ExperimentContext.__dataclass_fields__
-    assert "z_estimates" in ActiveRunResult.__dataclass_fields__
+    assert "engine" in ExperimentContext.__dataclass_fields__
+    assert {"estimates", "heldout_error"} <= set(ActiveRunResult.__dataclass_fields__)
 
 
 # --- Import hygiene ----------------------------------------------------------------------------
