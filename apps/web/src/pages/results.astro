@@ -14,7 +14,7 @@ import { formatNumber, lookup, type NumberFormat } from "../lib/results";
 import Term from "../components/Term.astro";
 import WhyHere from "../components/WhyHere.astro";
 import { href } from "../lib/site";
-import { STRATEGY_NAME } from "../lib/strategies";
+import { isOriginalScore, STRATEGY_DESCRIPTION, STRATEGY_NAME, STRATEGY_STYLE } from "../lib/strategies";
 
 // --- Typed access to results.json (every accessor throws on a missing key) ------------------
 
@@ -308,30 +308,14 @@ const probeSplit = str(`${PROV}.m4.probe_split`);
  * cannot be recognised from its summary.json (see src/data/README.md), so it is listed here. */
 const PRE_FIX_SOURCES = new Set(["results/active_learned/run1/summary.json"]);
 
+// Names, descriptions and chart styles live in src/lib/strategies.ts, so a strategy added to a
+// run shows up here with the same name as on every other page.
 const STRATEGY_LABEL: Record<string, string> = { ...STRATEGY_NAME };
-const STRATEGY_DESC: Record<string, string> = {
-  random: "picks one of the candidate pushes uniformly at random. This is the control.",
-  heuristic: "a hand-written rule with no model: push the least-tested object towards its nearest neighbour or a surface.",
-  expected_info:
-    "imagines each candidate's outcome under the current fitted properties and prefers pushes that exercise the least-identified object properties.",
-  disagreement:
-    "prefers pushing the object whose mass is most uncertain, counting a never-pushed object as having the full prior uncertainty.",
-  info_gain:
-    "prefers the push whose imagined outcome is expected to shrink the summed mass uncertainty the most, with never-pushed objects at the prior uncertainty.",
-  disagreement_naive:
-    "the original disagreement score: the spread of the members' predicted positions, with no prior for never-pushed objects.",
-  info_gain_naive:
-    "the original information-gain score: the expected shrinkage of the spread of the members' mass estimates, with no prior for never-pushed objects.",
-};
-const STYLE: Record<string, number> = {
-  random: 0,
-  heuristic: 1,
-  expected_info: 2,
-  disagreement: 3,
-  info_gain: 4,
-  disagreement_naive: 5,
-  info_gain_naive: 6,
-};
+const STRATEGY_DESC: Record<string, string> = { ...STRATEGY_DESCRIPTION };
+const STYLE: Record<string, number> = { ...STRATEGY_STYLE };
+/** The next free chart style after the fixed ones. */
+const FIRST_FREE_STYLE = Math.max(...Object.values(STYLE)) + 1;
+const HEURISTIC = STRATEGY_LABEL.heuristic ?? "heuristic";
 
 interface MetricMeta {
   label: string;
@@ -414,7 +398,7 @@ function buildActive(sec: string) {
     if (preFix && s === "info_gain") return STRATEGY_DESC.info_gain_naive;
     return STRATEGY_DESC[s];
   };
-  let extra = 7;
+  let extra = FIRST_FREE_STYLE;
   const style = (s: string) => {
     if (preFix && s === "disagreement") return STYLE.disagreement_naive ?? 5;
     if (preFix && s === "info_gain") return STYLE.info_gain_naive ?? 6;
@@ -423,8 +407,7 @@ function buildActive(sec: string) {
   };
   const styles = new Map(strategies.map((s) => [s, style(s)]));
   /** The original spread-only scores: kept as baselines, drawn muted. */
-  const isNaive = (s: string) =>
-    s.endsWith("_naive") || (preFix && (s === "disagreement" || s === "info_gain"));
+  const isNaive = (s: string) => isOriginalScore(s) || (preFix && (s === "disagreement" || s === "info_gain"));
 
   const cells = (s: string, m: string): Cell[] | null => {
     if (!has(`${sec}.curves`, s) || !has(`${sec}.curves.${s}`, m)) return null;
@@ -838,6 +821,56 @@ const oodVsHeurText = (r: OodRun) =>
 const oodMass = oodRuns.find((r) => r.shift.some((s) => s.property === "mass")) ?? null;
 const oodMassLowest = oodMass ? lowestAtFinal(oodMass.a, "mass_rel") : null;
 const learnedT90 = topCov(calLast, "t_predictive");
+
+// --- "In short" lines at the top of each section (plain words; every number from results.json) --
+
+/** Baselines: the learned model with the lowest long-horizon error on each test split. */
+const NOT_LEARNED = new Set(["oracle", "constant_velocity", "fitted_engine"]);
+const bestLearned = baseTables.map((t) => {
+  const scored = t.rows
+    .filter((r) => r.scored && !NOT_LEARNED.has(r.name))
+    .map((r) => ({ row: r, v: r.m(`rollout@${longH}`) }))
+    .filter((x): x is { row: BaseRow; v: number } => x.v !== null);
+  const best = scored.reduce<(typeof scored)[number] | null>((a, x) => (a === null || x.v < a.v ? x : a), null);
+  return { split: t.split, best };
+});
+const bestName = bestLearned[0]?.best?.row.name ?? null;
+const bestEverywhere = bestName !== null && bestLearned.every((b) => b.best?.row.name === bestName);
+const bestLabel = bestLearned[0]?.best?.row.label ?? null;
+const cvFirst = firstRows.find((r) => r.name === "constant_velocity")?.m(`rollout@${longH}`) ?? null;
+const bestFirst = bestLearned[0]?.best?.v ?? null;
+const cvRatio = cvFirst !== null && bestFirst !== null && bestFirst > 0 ? cvFirst / bestFirst : null;
+const hardestSplit = bestEverywhere
+  ? bestLearned.reduce<(typeof bestLearned)[number] | null>((a, b) => (a === null || (b.best?.v ?? 0) > (a.best?.v ?? 0) ? b : a), null)
+  : null;
+
+/** Fitted engine: how each strategy compares with random on the main metric, over the budgets. */
+const fittedRuns = fittedVerdicts.map((v) => ({
+  label: fitted.label(v.strategy),
+  better: fitted.budgetsVsRandom(v.strategy, fittedMass, "better"),
+  worse: fitted.budgetsVsRandom(v.strategy, fittedMass, "worse"),
+  final: v.finalVerdict,
+}));
+const fittedClean = fittedRuns.filter((r) => r.better.length > 0 && r.worse.length === 0);
+const fittedMixed = fittedRuns.filter((r) => r.better.length > 0 && r.worse.length > 0);
+const fittedAheadAtEnd = fittedRuns.filter((r) => r.final === "better").map((r) => r.label);
+
+/** Learned ensemble: corrected scores that beat random on mass error at the final budget. */
+const learnedBeatRandomAtEnd = corrected.filter((s) => verdictOf(s, "mass_rel")?.finalVerdict === "better");
+
+/** Out of distribution: presets where, after the last experiment, a corrected score is clearly
+ * better (or worse) than the heuristic on mass error. */
+const oodWinsOverHeur = oodRuns.filter((r) => oodCorrected(r).some((s) => cellVerdict(r.vsHeur(s, "mass_rel").final) === "better"));
+const oodLosesToHeur = oodRuns.filter((r) => oodCorrected(r).some((s) => cellVerdict(r.vsHeur(s, "mass_rel").final) === "worse"));
+
+/** The page's sections, in order: the in-page contents list is built from this. */
+const SECTIONS = [
+  { id: "baselines", title: "Prediction baselines", asks: "Can the learned model predict motion?" },
+  { id: "m4", title: "Inferring hidden mass", asks: "Can it work out mass from past experiments?" },
+  { id: "active-fitted", title: "Choosing experiments: fitted engine", asks: "Does choosing help when the physics is known?" },
+  { id: "active-learned", title: "Choosing experiments: learned ensemble", asks: "The main question, with Curio's own model" },
+  { id: "active-ood", title: "Out of distribution", asks: "Does the answer hold on unfamiliar scenes?" },
+] as const;
 ---
 
 <Base
@@ -855,9 +888,28 @@ const learnedT90 = topCov(calLast, "t_predictive");
       </p>
       <p>
         New to the project? "In plain words" and "Status of the claim" below are enough. The sections
-        after them are the detailed record, written for readers who want to check each number.
+        after them are the detailed record, written for readers who want to check each number. Each
+        section starts with a short answer; detailed tables are folded away and open with a click.
       </p>
     </header>
+
+    <nav class="toc" aria-labelledby="toc-title">
+      <h2 id="toc-title" class="toc__title">On this page</h2>
+      <ol class="toc__list">
+        {corrected.length > 0 && <li><a href="#plain-title"><span class="toc__name">In plain words</span></a></li>}
+        <li><a href="#claim-title"><span class="toc__name">Status of the claim</span></a></li>
+        {
+          SECTIONS.map((sec) => (
+            <li>
+              <a href={`#${sec.id}`}>
+                <span class="toc__name">{sec.title}</span>
+                <span class="toc__asks">{sec.asks}</span>
+              </a>
+            </li>
+          ))
+        }
+      </ol>
+    </nav>
 
     {
       corrected.length > 0 && (
@@ -970,12 +1022,12 @@ const learnedT90 = topCov(calLast, "t_predictive");
               <li>
                 <strong>Not supported yet: that learned curiosity beats a simple rule.</strong>
                 {hasHeuristic &&
-                  ` The hand-written heuristic, which pushes each object once, also beats random on mass error ${atBudgets(
+                  ` The ${HEURISTIC.toLowerCase()}, which pushes each object once, also beats random on mass error ${atBudgets(
                     learned.budgetsVsRandom("heuristic", "mass_rel", "better"),
                   )}, and the corrected scores' curves track it closely: their prior term mostly makes them do the same thing.`}
                 {igVsHeurMass?.final && heurFinalMass && (
                   <>
-                    {" "}Information gain's margin over the heuristic is small: at budget {igVsHeurMass.final.budget},
+                    {" "}{learned.label("info_gain")}'s margin over the {HEURISTIC.toLowerCase()} is small: at budget {igVsHeurMass.final.budget},
                     its mass error differs from the heuristic's by{" "}
                     {fmt(igVsHeurMass.final.diff, { digits: 1, percent: true, signed: true })} ±{" "}
                     {fmt(igVsHeurMass.final.diffCi, { digits: 1, percent: true, unit: "percentage points" })} (paired),
@@ -1036,15 +1088,6 @@ const learnedT90 = topCov(calLast, "t_predictive");
       </ul>
     </section>
 
-    <nav class="toc" aria-label="On this page">
-      <ol>
-        <li><a href="#baselines">Prediction baselines</a></li>
-        <li><a href="#m4">Inferring hidden mass</a></li>
-        <li><a href="#active-fitted">Choosing experiments: fitted engine</a></li>
-        <li><a href="#active-learned">Choosing experiments: learned ensemble</a></li>
-        <li><a href="#active-ood">Out of distribution</a></li>
-      </ol>
-    </nav>
 
     {
       anyDirty && (
@@ -1061,6 +1104,20 @@ const learnedT90 = topCov(calLast, "t_predictive");
         <p class="eyebrow">Milestones 1 to 3</p>
         <h2 id="baselines-title">Prediction baselines</h2>
         <p class="results-asks"><strong>What this section asks:</strong> Can the learned world model predict motion better than simple alternatives?</p>
+        <p class="in-short">
+          <strong>In short:</strong>{" "}
+          {
+            bestEverywhere && bestLabel ? (
+              <>
+                yes. The {bestLabel.toLowerCase()} model has the lowest error of the learned models on every test
+                set{cvRatio !== null && `, about ${formatNumber(cvRatio, { digits: 0 })} times lower than ignoring physics (constant velocity) on ordinary scenes`}.
+                {hardestSplit && ` Its error is highest on ${splitLabel(hardestSplit.split).toLowerCase()}.`}
+              </>
+            ) : (
+              "the table compares each learned model with a model that ignores physics and with the true engine."
+            )
+          }
+        </p>
         <p>
           Each model is given the true state at a frame and predicts the next frames on its own. The table
           reports the mean position error {longH} frames into such a rollout, averaged over rollouts started at
@@ -1175,8 +1232,21 @@ const learnedT90 = topCov(calLast, "t_predictive");
         <p class="eyebrow">Milestone 4</p>
         <h2 id="m4-title">Inferring hidden mass from past experiments</h2>
         <p class="results-asks"><strong>What this section asks:</strong> Can a model work out an object's mass from earlier experiments on the same scene, without ever being shown a true mass?</p>
+        <p class="in-short">
+          <strong>In short:</strong>{" "}
+          {lookup(`${maxB.key}.probe.passes_mass_gate`) === true
+            ? neverAlwaysNoBetter
+              ? "yes, for objects it has seen pushed"
+              : "yes"
+            : "not reliably yet"}.
+          With {countWord(maxB.budget, "past experiment", "past experiments")}, the mass{" "}
+          <Term id="r2">R²</Term> is <Metric key={`${maxB.key}.probe.targets.mass.r2`} digits={2} /> (1 is perfect; the
+          target was <Metric key="m4.gate.mass_r2_target" digits={2} />).
+          {neverAlwaysNoBetter && " Objects that were never pushed stay unknown."}
+          {oodLast && oodLast.probe !== null && oodLast.probe < 0 && " On objects heavier than any in training, the estimate fails."}
+        </p>
         <p>
-          In short: a second network reads the experiments already run on a scene and writes a few numbers
+          How it works: a second network reads the experiments already run on a scene and writes a few numbers
           per object; the question is whether those numbers contain the mass, and whether they make
           predictions better.
         </p>
@@ -1222,7 +1292,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
         </LineChart>
       </div>
 
-      <div class="table-wrap">
+      <details class="more more--table">
+        <summary>Table: the mass probe at each number of past experiments</summary>
+        <div class="table-wrap">
         <table class="data">
           <caption>Mass probe by budget ({splitLabel(m4Main).toLowerCase()}), current model</caption>
           <thead>
@@ -1257,6 +1329,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           </tbody>
         </table>
       </div>
+      </details>
       <p class="muted small prose">
         Objects that were never pushed in the context reveal their mass only through collisions.
         {
@@ -1282,7 +1355,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
           }
         </p>
       </div>
-      <div class="table-wrap">
+      <details class="more more--table">
+        <summary>Table: prediction error with and without z, on every test set</summary>
+        <div class="table-wrap">
         <table class="data">
           <caption>Rollout error {longH} frames in ({posUnit}), z-model versus models without z</caption>
           <thead>
@@ -1313,6 +1388,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           </tbody>
         </table>
       </div>
+      </details>
 
       <h3 class="subhead">Failure to extrapolate: heavier objects</h3>
       <div class="prose">
@@ -1329,7 +1405,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
           }
         </p>
       </div>
-      <div class="table-wrap">
+      <details class="more more--table">
+        <summary>Table: heavier objects compared with ordinary ones</summary>
+        <div class="table-wrap">
         <table class="data">
           <caption>Mass inference on {splitLabel(oodSplit).toLowerCase()} compared with {splitLabel(oodRef).toLowerCase()}</caption>
           <thead>
@@ -1365,6 +1443,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           </tbody>
         </table>
       </div>
+      </details>
 
       <div class="note caveat prose">
         <p><strong>Limits.</strong></p>
@@ -1390,6 +1469,15 @@ const learnedT90 = topCov(calLast, "t_predictive");
         <p class="eyebrow">Milestone 5</p>
         <h2 id="fitted-title">Choosing experiments with the fitted engine</h2>
         <p class="results-asks"><strong>What this section asks:</strong> If the model already knows the laws of physics and only the properties are unknown, does choosing experiments help?</p>
+        <p class="in-short">
+          <strong>In short:</strong>{" "}
+          {fittedClean.length > 0 ? "yes, for part of the run." : "not clearly."}
+          {fittedClean.map((r) => ` ${r.label} has a lower ${metricPhrase(fittedMass)} than random ${atBudgets(r.better)} and is never worse.`)}
+          {fittedMixed.map((r) => ` ${r.label} is mixed: better ${atBudgets(r.better)}, worse ${atBudgets(r.worse)}.`)}
+          {fittedAheadAtEnd.length > 0
+            ? ` After the last experiment, ${joinWords(fittedAheadAtEnd)} ${fittedAheadAtEnd.length === 1 ? "is" : "are"} still ahead of random.`
+            : " After the last experiment, no strategy is clearly ahead of random."}
+        </p>
         <p>
           On each fresh scene, a strategy chooses one push per round from {fitted.nCandidates !== null ? countWord(fitted.nCandidates, "candidate", "candidates") : "a set of candidates"},
           up to a budget of {countWord(fitted.budget, "experiment", "experiments")}. After each experiment the model
@@ -1460,7 +1548,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
         )
       }
 
-      <div class="table-wrap">
+      <details class="more more--table">
+        <summary>Table: each strategy against random, scene by scene</summary>
+        <div class="table-wrap">
         <table class="data">
           <caption>Paired comparison with random (strategy minus random; negative is better)</caption>
           <thead>
@@ -1500,6 +1590,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
         below (or above) zero. With this many budgets and one seed, an occasional single-budget difference can be
         chance.
       </p>
+      </details>
 
       <div class="note caveat prose">
         <p><strong>Limits.</strong></p>
@@ -1522,6 +1613,18 @@ const learnedT90 = topCov(calLast, "t_predictive");
         <h2 id="learned-title">Choosing experiments with the learned ensemble</h2>
         <p class="results-asks"><strong>What this section asks:</strong> The main question: with Curio's learned model, does choosing experiments beat random choice, and does it beat a simple rule?</p>
         {
+          corrected.length > 0 && (
+            <p class="in-short">
+              <strong>In short:</strong> choosing beats random, but not clearly the simple rule.{" "}
+              {learnedBeatRandomAtEnd.length > 0 &&
+                `${joinWords(learnedBeatRandomAtEnd.map((s, i) => (i === 0 ? learned.label(s) : learned.label(s).toLowerCase())))} ${learnedBeatRandomAtEnd.length === 1 ? "ends" : "end"} with lower mass error than random. `}
+              {hasHeuristic &&
+                `They mostly do what the ${HEURISTIC.toLowerCase()} does, and where they beat it, the margin is small. `}
+              {naive.length > 0 && "The original, spread-only scores are worse than random."}
+            </p>
+          )
+        }
+        {
           learned.preFix && (
             <div class="note caveat">
               <p>
@@ -1542,7 +1645,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           The same loop as above, but the model is an ensemble of {learned.members ? countWord(learned.members.length, "learned model", "learned models") : "learned models"}
           (the context model with its impulse-response head).
           {independentMembers &&
-            " Each member was trained independently: it repeats the whole training lineage (graph dynamics, then the context encoder, then the impulse-response head) from scratch with its own seed and the same number of steps per stage, with no shared starting point."}
+            " Each member was trained separately, from scratch, with its own seed: first the graph dynamics model, then the context encoder, then the impulse-response head, with the same number of training steps for each stage and no member starting from another's weights."}
           {" "}The ensemble's mass estimate is the members' mean, and the spread between members is the uncertainty
           the model-based strategies steer by. Held-out rollouts start from the model's own prediction of the
           frame right after the push, so a wrong mass costs error from the first frame. The learned model has no
@@ -1628,7 +1731,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
         )
       }
 
-      <div class="table-wrap">
+      <details class="more more--table">
+        <summary>Table: each strategy against random, scene by scene</summary>
+        <div class="table-wrap">
         <table class="data">
           <caption>Paired comparison with random (strategy minus random; negative is better)</caption>
           <thead>
@@ -1676,11 +1781,12 @@ const learnedT90 = topCov(calLast, "t_predictive");
               .join("; ")}.`,
         )}
       </p>
+      </details>
 
       {
         phRows.length > 0 && (
           <>
-            <h3 class="subhead">Against the hand-written heuristic</h3>
+            <h3 class="subhead">Against the {HEURISTIC.toLowerCase()}</h3>
             <div class="prose">
               <p>
                 The heuristic pushes the least-tested object, so within the first few experiments it pushes every
@@ -1690,7 +1796,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
                 (computed from the run's per-unit rows), to show how large the remaining difference is.
               </p>
             </div>
-            <div class="table-wrap">
+            <details class="more more--table">
+        <summary>Table: each strategy against the simple rule, scene by scene</summary>
+        <div class="table-wrap">
               <table class="data">
                 <caption>Paired comparison with the heuristic (strategy minus heuristic; negative is better)</caption>
                 <thead>
@@ -1719,6 +1827,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
                 </tbody>
               </table>
             </div>
+      </details>
           </>
         )
       }
@@ -1764,7 +1873,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
                 log mass. Pushed objects have no value at budget 0, when none has been pushed.
               </LineChart>
             </div>
-            <div class="table-wrap">
+            <details class="more more--table">
+        <summary>Table: the numbers behind this chart</summary>
+        <div class="table-wrap">
               <table class="data">
                 <caption>Log-mass spread and error by group (random runs)</caption>
                 <thead>
@@ -1795,6 +1906,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
                 </tbody>
               </table>
             </div>
+      </details>
           </>
         )
       }
@@ -1873,7 +1985,9 @@ const learnedT90 = topCov(calLast, "t_predictive");
                 this size. Values carry the precision of the run's text report.
               </LineChart>
             </div>
-            <div class="table-wrap">
+            <details class="more more--table">
+        <summary>Table: interval coverage after each round</summary>
+        <div class="table-wrap">
               <table class="data">
                 <caption>Interval coverage by round</caption>
                 <thead>
@@ -1910,6 +2024,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
                 </tbody>
               </table>
             </div>
+      </details>
           </>
         )
       }
@@ -2000,6 +2115,20 @@ const learnedT90 = topCov(calLast, "t_predictive");
         <p class="eyebrow">Milestone 5</p>
         <h2 id="ood-title">Out of distribution</h2>
         <p class="results-asks"><strong>What this section asks:</strong> Does the answer change on scenes unlike the ones the model was trained on?</p>
+        <p class="in-short">
+          <strong>In short:</strong> choosing still beats random early on{" "}
+          {oodAllBeatRandomMid.length === oodRuns.length
+            ? `all ${countWord(oodRuns.length, "kind", "kinds")} of unusual scene`
+            : joinWords(oodAllBeatRandomMid.map((r) => r.short))}.
+          {(oodWinsOverHeur.length > 0 || oodLosesToHeur.length > 0) &&
+            ` Against the ${HEURISTIC.toLowerCase()}, after the last experiment, it depends on the scene: ${[
+              oodWinsOverHeur.length > 0 ? `a learned score is ahead on ${joinWords(oodWinsOverHeur.map((r) => r.short))}` : null,
+              oodLosesToHeur.length > 0 ? `a learned score is behind on ${joinWords(oodLosesToHeur.map((r) => r.short))}` : null,
+            ]
+              .filter((x): x is string => x !== null)
+              .join("; ")}.`}
+          {oodMass && oodMassLowest && " On heavier objects, no strategy gets close to the true masses."}
+        </p>
         <p>
           The same loop, the same {learned.members ? countWord(learned.members.length, "ensemble member", "ensemble members") : "ensemble members"}
           and the same strategies as above, on scenes from {countWord(oodRuns.length, "preset", "presets")} that each move one
@@ -2021,7 +2150,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           lower mass error than random at budget {OOD_MID_BUDGET} (paired 95% intervals that exclude zero).
           {oodNaiveWorse && " The spread-only scores end worse than random on every preset."}
         </p>
-        <p>Against the hand-written heuristic, on mass error (paired, as above):</p>
+        <p>Against the {HEURISTIC.toLowerCase()}, on mass error (paired, as above):</p>
         <ul>
           {oodRuns.map((r) => (
             <li>
@@ -2064,6 +2193,8 @@ const learnedT90 = topCov(calLast, "t_predictive");
         }
       </div>
 
+      <details class="more more--table">
+        <summary>Tables: mean error and difference from random, per kind of scene</summary>
       {
         OOD_METRICS.map((m) => (
           <div class="table-wrap">
@@ -2110,9 +2241,12 @@ const learnedT90 = topCov(calLast, "t_predictive");
           </div>
         ))
       }
+      </details>
 
-      <h3 class="subhead">Against the hand-written heuristic</h3>
-      <div class="table-wrap">
+      <h3 class="subhead">Against the {HEURISTIC.toLowerCase()}</h3>
+      <details class="more more--table">
+        <summary>Table: each strategy against the simple rule, per kind of scene</summary>
+        <div class="table-wrap">
         <table class="data">
           <caption>Paired comparison with the heuristic (strategy minus heuristic; negative is better)</caption>
           <thead>
@@ -2158,6 +2292,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
         above. A budget counts as better (or worse) when the whole 95% confidence interval of the paired difference
         is below (or above) zero.
       </p>
+      </details>
 
       <div class="note caveat prose">
         <p><strong>Limits.</strong></p>
@@ -2279,15 +2414,114 @@ const learnedT90 = topCov(calLast, "t_predictive");
 
   .toc {
     margin-top: var(--space-5);
-    font-size: 0.95rem;
+    max-width: 52rem;
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
   }
 
-  .toc ol {
+  .toc__title {
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  /* One column on a phone, two side by side on wider screens. Each entry is a block link with
+     room to tap. */
+  .toc__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+    gap: 0 var(--space-5);
+    margin: var(--space-2) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .toc__list a {
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-2) var(--space-5);
-    padding-left: 1.25rem;
-    margin: 0;
+    flex-direction: column;
+    padding: var(--space-2) 0;
+    min-height: 2.75rem;
+    justify-content: center;
+    text-decoration: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .toc__name {
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-color: var(--link-underline);
+    text-decoration-thickness: 2px;
+    text-underline-offset: 0.2em;
+  }
+
+  .toc__asks {
+    font-size: 0.875rem;
+    color: var(--muted);
+  }
+
+  .toc__list a:hover .toc__name {
+    text-decoration-thickness: 3px;
+  }
+
+  /* Sections and headings reached from the contents list keep a little space above them. */
+  .section,
+  .results-plain,
+  .claim {
+    scroll-margin-top: var(--space-4);
+  }
+
+  .in-short {
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--obj-2);
+    border-radius: var(--radius);
+  }
+
+  .more--table {
+    padding: var(--space-2) var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+
+  .more--table > summary {
+    padding-block: var(--space-2);
+    min-height: 2.75rem;
+    display: flex;
+    align-items: center;
+  }
+
+  .more--table > summary::before {
+    content: "";
+    flex: none;
+    width: 0.5rem;
+    height: 0.5rem;
+    margin-right: var(--space-3);
+    border-right: 2px solid currentColor;
+    border-bottom: 2px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.15s;
+  }
+
+  .more--table[open] > summary::before {
+    transform: rotate(45deg);
+  }
+
+  .more--table > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .more--table > summary {
+    list-style: none;
+  }
+
+  .more--table[open] {
+    padding-bottom: var(--space-4);
   }
 
   .dirty {

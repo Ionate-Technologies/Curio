@@ -10,6 +10,8 @@
  *   simulates the dataset's push for a recorded scene and compares it with the exported replay.
  *   Skip it offline with `--grep-invert @network`.
  * - With SCREENSHOTS=1, full-page screenshots go to tests/screenshots/ (git-ignored).
+ * - Browsers: see the projects in playwright.config.ts (Chromium runs all of this; Firefox,
+ *   WebKit and WebKit at phone size run the browser-dependent parts).
  */
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
@@ -101,6 +103,8 @@ test("home player draws the scene and advances frames", async ({ page }) => {
     return colours.size;
   });
   expect(painted).toBeGreaterThan(3);
+  // Playback pauses while the player is off screen (it is below the first screen on a phone).
+  await page.locator("#home-player canvas").scrollIntoViewIfNeeded();
   const frame = async () => Number((await counter.textContent())?.split("/")[0]?.trim());
   const first = await frame();
   await expect.poll(frame, { timeout: 5_000 }).not.toBe(first);
@@ -110,7 +114,8 @@ test("Truth vs Curio switches models and draws the error chart", async ({ page }
   await page.goto("/truth-vs-curio/");
   const chart = page.locator("#tvc-chart svg[role=img]");
   await expect(chart).toBeVisible();
-  expect(await chart.locator("path, polyline").count()).toBeGreaterThanOrEqual(3);
+  // The chart's SVG is drawn empty first and its lines arrive with the scene's data.
+  await expect.poll(() => chart.locator("path, polyline").count()).toBeGreaterThanOrEqual(3);
   await page.locator('input[name="tvc-model"][value="mlp"]').check();
   await expect(page).toHaveURL(/model=mlp/);
   await page.locator("#tvc-scene").selectOption({ index: 1 });
@@ -401,6 +406,13 @@ test("What if falls back to a recorded scene when the Python runtime cannot load
   await expect(page.locator("#wi-retry")).toBeVisible();
   await expect(page.locator("#wi-b [data-player-message]")).toContainText("needs live physics");
   await expect(page.locator("#wi-now")).toContainText("recorded scene");
+  // No world B: its controls are hidden rather than left disabled, and world A's caption no
+  // longer mentions world B's dashed outline.
+  await expect(page.locator("#wi-controls")).toBeHidden();
+  await expect(page.locator("#wi-buttons")).toBeHidden();
+  await expect(page.locator("#wi-offline")).toBeVisible();
+  await expect(page.locator("#wi-a figcaption")).not.toContainText("Dashed");
+  await expect(page.locator("#wi-b figcaption")).not.toContainText("Dashed");
   const counter = page.locator("#wi-a [data-player-counter]");
   await expect(counter).not.toHaveText("-- / --");
   await page.locator("#wi-a canvas").scrollIntoViewIfNeeded();
@@ -416,6 +428,56 @@ test("Playground shows a clear message when the Python runtime cannot load", asy
   await expect(page.locator("#pg-status")).toContainText("could not start", { timeout: 30_000 });
   await expect(page.locator("#pg-start")).toHaveText("Try again");
   await expect(page.locator("#pg-now")).toContainText("Recorded scene");
+});
+
+test.describe("in a browser that cannot run live physics", () => {
+  // No WebAssembly, like Safari in Lockdown Mode. Nothing is downloaded from the CDN.
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      delete (globalThis as { WebAssembly?: unknown }).WebAssembly;
+    });
+    await page.route(/cdn\.jsdelivr\.net/, (route) => route.abort());
+  });
+
+  test("Playground says so, offers no retry and keeps the recorded scenes", async ({ page }) => {
+    await page.goto("/playground/");
+    await expect(page.locator("#pg-status")).toContainText("cannot run in this browser", { timeout: 30_000 });
+    await expect(page.locator("#pg-status")).toContainText("WebAssembly");
+    await expect(page.locator("#pg-start")).toBeHidden();
+    await expect(page.locator("#pg-now")).toContainText("Recorded scene");
+    const counter = page.locator("#pg-player [data-player-counter]");
+    await expect(counter).not.toHaveText("-- / --", { timeout: 15_000 });
+  });
+
+  test("Playground names module workers when the browser has no module workers", async ({ page }) => {
+    // Like Firefox before 114: the Worker constructor ignores { type: "module" } without reading it.
+    await page.addInitScript(() => {
+      const Native = globalThis.Worker;
+      globalThis.Worker = class extends Native {
+        constructor(url: string | URL) {
+          super(url);
+        }
+      };
+      (globalThis as { WebAssembly?: unknown }).WebAssembly = {}; // present, so the worker check is reached
+    });
+    await page.goto("/playground/");
+    await expect(page.locator("#pg-status")).toContainText("cannot run module Web Workers", { timeout: 30_000 });
+    await expect(page.locator("#pg-start")).toBeHidden();
+  });
+
+  test("What if says so, offers no retry and plays a recorded scene in world A", async ({ page }) => {
+    await page.goto("/what-if/");
+    await expect(page.locator("#wi-status")).toContainText("cannot run in this browser", { timeout: 30_000 });
+    await expect(page.locator("#wi-retry")).toBeHidden();
+    await expect(page.locator("#wi-b [data-player-message]")).toContainText("needs live physics");
+    await expect(page.locator("#wi-now")).toContainText("recorded scene");
+    const counter = page.locator("#wi-a [data-player-counter]");
+    await expect(counter).not.toHaveText("-- / --");
+    await page.locator("#wi-a canvas").scrollIntoViewIfNeeded();
+    const frame = async () => Number((await counter.textContent())?.split("/")[0]?.trim());
+    const f0 = await frame();
+    await expect.poll(frame, { timeout: 5_000 }).not.toBe(f0);
+  });
 });
 
 for (const scheme of ["light", "dark"] as const) {
@@ -522,6 +584,9 @@ test(
 
     await page.locator("#pg-random").click();
     await expect(page.locator("#pg-now")).toContainText("no push", { timeout: 30_000 });
+    // The recorded-scene dropdown no longer claims the old recorded scene is on screen.
+    await expect(page.locator("#pg-recorded")).toHaveValue("");
+    await expect(page.locator("#pg-recorded option:checked")).toHaveText("Not a recorded scene");
     expect(await gap()).toBeLessThan(500);
   },
 );
@@ -672,14 +737,48 @@ test.describe("screenshots of reading-path pages", () => {
   }
 });
 
-test("on a phone the navigation is one row that scrolls inside itself", async ({ page }) => {
+test("on a phone the navigation sits behind a Menu button that works by keyboard", async ({ page, browserName }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");
-  const nav = page.locator(".site-nav");
-  const navBox = await nav.boundingBox();
-  const linkBox = await page.locator(".site-nav a").first().boundingBox();
-  expect(navBox && linkBox && navBox.height < 2 * linkBox.height).toBeTruthy();
+  const toggle = page.locator(".site-nav__toggle");
+  const list = page.locator(".site-nav__list");
+  // The desktop row is not displayed; the Menu button is, and the links start hidden.
+  await expect(page.locator(".site-nav__row")).toBeHidden();
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText(/Menu/);
+  await expect(list).toBeHidden();
+  const box = await toggle.boundingBox();
+  expect(box && box.height >= 40).toBeTruthy();
   expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+
+  // Keyboard: focus the button, open it with Enter, and the links are reachable.
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await expect(list).toBeVisible();
+  await expect(page.locator(".site-nav__menu")).toHaveAttribute("open", "");
+  await expect(list.locator("a").first()).toHaveText("How it works");
+  // WebKit's default (Safari without "Press Tab to highlight each item") skips every link on Tab,
+  // on every site, and Playwright's WebKit build has no key that overrides it. There, check the
+  // link takes focus instead; Escape from inside the menu is tested the same way below.
+  if (browserName === "webkit") await list.locator("a").first().focus();
+  else await page.keyboard.press("Tab");
+  await expect(list.locator("a").first()).toBeFocused();
+  // Escape closes it and returns focus to the button.
+  await page.keyboard.press("Escape");
+  await expect(list).toBeHidden();
+  await expect(toggle).toBeFocused();
+
+  // A link in the menu navigates.
+  await toggle.click();
+  await Promise.all([page.waitForURL(/\/how-it-works\/$/), list.locator("a").first().click()]);
+  await expect(page.locator('.site-nav__list a[aria-current="page"]')).toHaveText("How it works");
+});
+
+test("on a wide screen the navigation is one visible row with no Menu button", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".site-nav__toggle")).toBeHidden();
+  await expect(page.locator(".site-nav__row a").first()).toBeVisible();
 });
 
 test("research log links are root-relative, so they work with or without a trailing slash", async ({ page }) => {

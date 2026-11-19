@@ -154,6 +154,8 @@ export interface PhysicsStatus {
   failedAt?: PhysicsState;
   /** Human-readable error, when state is "failed". */
   error?: string;
+  /** True when the browser itself cannot run live physics, so retrying cannot help. */
+  unsupported?: boolean;
   /** Versions reported by the loaded runtime, when state is "ready". */
   versions?: { python: string; numpy: string; pymunk: string; chipmunk: string };
   /** Wall-clock time from loadPhysics() to ready, in ms, when state is "ready". */
@@ -228,13 +230,75 @@ export function loadPhysics(): Promise<Physics> {
   return loading;
 }
 
-function fail(failedAt: PhysicsState, error: string): Error {
-  setStatus({ state: "failed", failedAt, error });
+function fail(failedAt: PhysicsState, error: string, unsupported = false): Error {
+  setStatus(unsupported ? { state: "failed", failedAt, error, unsupported } : { state: "failed", failedAt, error });
   return new Error(error);
+}
+
+/**
+ * Why this browser cannot run live physics, or null when it can. Checked before anything is
+ * downloaded, so the page can say so plainly instead of failing midway: the runtime needs
+ * WebAssembly (turned off, for example, by Safari's Lockdown Mode) and Web Workers. Module
+ * workers (Chrome 80, Safari 15, Firefox 114 and later) are checked when the worker starts.
+ */
+export function physicsUnsupported(): string | null {
+  if (typeof WebAssembly !== "object" || WebAssembly === null) {
+    return "this browser has WebAssembly turned off or does not support it (Safari's Lockdown Mode turns it off), and the Python runtime needs it";
+  }
+  if (typeof Worker === "undefined") return "this browser cannot run Web Workers, which live physics needs";
+  return null;
+}
+
+const NO_MODULE_WORKERS =
+  "this browser cannot run module Web Workers, which live physics needs (Firefox 114, Safari 15, Chrome 80 or later)";
+
+/**
+ * Whether this browser runs module Web Workers. One without them ignores the `type` option
+ * without reading it, and the physics worker would then fail later with an unclear error. The
+ * probe is a one-line worker from a blob URL; it is stopped once its script has run, so no
+ * request is left open.
+ */
+async function moduleWorkersSupported(): Promise<boolean> {
+  let readsType = false;
+  const options = {
+    get type(): WorkerType {
+      readsType = true;
+      return "module";
+    },
+  };
+  let url: string | null = null;
+  let probe: Worker | null = null;
+  try {
+    url = URL.createObjectURL(new Blob(["postMessage(0)"], { type: "text/javascript" }));
+    probe = new Worker(url, options);
+  } catch {
+    // Construction can fail for unrelated reasons (e.g. a strict content security policy); the
+    // option is read before that, and only whether it was read matters here.
+  }
+  if (probe) {
+    const p = probe;
+    await new Promise<void>((done) => {
+      const timer = setTimeout(done, 2_000);
+      p.onmessage = () => {
+        clearTimeout(timer);
+        done();
+      };
+      p.onerror = (e) => {
+        e.preventDefault();
+        clearTimeout(timer);
+        done();
+      };
+    });
+    p.terminate();
+  }
+  if (url) URL.revokeObjectURL(url);
+  return readsType;
 }
 
 async function load(): Promise<Physics> {
   const t0 = performance.now();
+  const unsupported = physicsUnsupported();
+  if (unsupported) throw fail("loading-runtime", unsupported, true);
   let manifest: WebEnvManifest;
   try {
     manifest = await loadWebEnvManifest();
@@ -243,6 +307,7 @@ async function load(): Promise<Physics> {
   }
 
   setStatus({ state: "loading-runtime" });
+  if (!(await moduleWorkersSupported())) throw fail("loading-runtime", NO_MODULE_WORKERS, true);
   let w: Worker;
   try {
     w = new Worker(new URL("./physics.worker.ts", import.meta.url), {
@@ -253,6 +318,7 @@ async function load(): Promise<Physics> {
     throw fail(
       "loading-runtime",
       `this browser cannot start the physics worker (${e instanceof Error ? e.message : String(e)})`,
+      true,
     );
   }
   worker = w;

@@ -73,7 +73,10 @@ const markColours = OBJECT_COLOURS.slice(0, 3);
           {SITE_NAME}
         </a>
         <nav class="site-nav" aria-label="Main">
-          <ul>
+          {/* Wide screens: one row of links. Narrow screens: the same links behind a Menu
+              button (details/summary, so it opens and closes without JavaScript). Only one of
+              the two is displayed at any width, so assistive technology meets one list. */}
+          <ul class="site-nav__row">
             {
               NAV.map((item) => (
                 <li>
@@ -84,6 +87,23 @@ const markColours = OBJECT_COLOURS.slice(0, 3);
               ))
             }
           </ul>
+          <details class="site-nav__menu" data-nav-menu>
+            <summary class="site-nav__toggle">
+              <span class="site-nav__icon" aria-hidden="true"><span></span><span></span><span></span></span>
+              Menu
+            </summary>
+            <ul class="site-nav__list">
+              {
+                NAV.map((item) => (
+                  <li>
+                    <a href={href(item.href)} aria-current={isCurrent(item.href) ? "page" : undefined}>
+                      {item.label}
+                    </a>
+                  </li>
+                ))
+              }
+            </ul>
+          </details>
         </nav>
       </div>
     </header>
@@ -101,5 +121,22 @@ const markColours = OBJECT_COLOURS.slice(0, 3);
         </p>
       </div>
     </footer>
+    <script>
+      // Small extras for the phone menu; it already works without this script.
+      // Escape closes it and returns focus to the button; a click outside closes it.
+      const menu = document.querySelector<HTMLDetailsElement>("[data-nav-menu]");
+      if (menu) {
+        const toggle = menu.querySelector("summary");
+        document.addEventListener("keydown", (e) => {
+          if (e.key === "Escape" && menu.open) {
+            menu.open = false;
+            toggle?.focus();
+          }
+        });
+        document.addEventListener("click", (e) => {
+          if (menu.open && e.target instanceof Node && !menu.contains(e.target)) menu.open = false;
+        });
+      }
+    </script>
   </body>
 </html>

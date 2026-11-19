@@ -305,20 +305,21 @@ const oodAllBelowTruth = sceneFiles
         </table>
       </div>
       <p class="muted xp__table-note">
-        Mass error: mean over the scene's objects of |estimate &minus; truth| / truth, averaged over the
-        scenes. Round 0 is the same for every strategy, because no push has been made yet.
+        Mass error: how far off the estimate is, as a share of the true mass (|estimate &minus; truth| /
+        truth), averaged over objects and then over scenes. Round 0 is before any push, so it is the
+        same for every strategy.
       </p>
       <p>
-        These {scenesTotal} scenes are a small sample, separate from the hundreds of runs behind the curves
-        on <a href={href("/how-it-works/#found")}>How it works</a>, so their averages differ from those.
-        {nOod > 0 && ` The last ${nOod} are heavier-object scenes, where every strategy stays far off, and they pull every average in the table up.`}
+        These {scenesTotal} scenes are a small sample, so a point or two between strategies is noise, and
+        the averages differ from those on <a href={href("/how-it-works/#found")}>How it works</a>, which
+        come from hundreds of runs.
+        {nOod > 0 && ` The last ${nOod} scenes have heavier objects, where every strategy stays far off; they raise every average in the table.`}
         {trainFinal.length > 0 &&
-          ` On the ${trainScenes.length} training-kind scenes alone, the error after round ${index.budget} is: ${trainFinal
+          ` Without them (the ${trainScenes.length} scenes of the training kind only), the error after round ${index.budget} is ${trainFinal
             .map((t) => `${pct(t.mean)} for ${t.label.toLowerCase()}`)
             .join("; ")}.`}
-        {" "}With so few scenes, differences of a point or two between strategies are noise; the
-        Guess the hidden mass page and section 5 of How it works quote a median (a typical miss), which is a
-        different measure again.
+        {" "}The table shows averages; Guess the hidden mass and How it works (section 5) quote a median, the
+        typical miss, so their numbers are not directly comparable.
       </p>
       {
         closeAtEnd && (

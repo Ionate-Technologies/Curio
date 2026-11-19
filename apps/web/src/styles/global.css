@@ -454,12 +454,15 @@ a.card:hover .card__title {
 }
 
 .site-nav ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-4);
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.site-nav__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
 }
 
 .site-nav a {
@@ -476,24 +479,99 @@ a.card:hover .card__title {
   text-decoration-color: var(--link-underline);
 }
 
-/* On a phone, keep the navigation to one row that scrolls sideways inside itself, instead of
-   wrapping to several rows above the content. The page itself never scrolls sideways. */
+/* The Menu button and its list exist for narrow screens only. */
+.site-nav__menu {
+  display: none;
+}
+
+/* On a phone, the links sit behind a Menu button instead of crowding the header. The button is
+   a <summary>, so it is keyboard-operable, announces expanded/collapsed to screen readers and
+   works without JavaScript. The open list drops down below the header, over the page. */
 @media (max-width: 40rem) {
-  .site-nav {
-    width: 100%;
-    overflow-x: auto;
-    scrollbar-width: thin;
-    -webkit-mask-image: linear-gradient(to right, #000 85%, transparent);
-    mask-image: linear-gradient(to right, #000 85%, transparent);
+  .site-header {
+    position: relative;
   }
 
-  .site-nav ul {
+  .site-header__inner {
     flex-wrap: nowrap;
-    padding-right: var(--space-6);
   }
 
-  .site-nav a {
-    white-space: nowrap;
+  .site-nav__row {
+    display: none;
+  }
+
+  .site-nav__menu {
+    display: block;
+  }
+
+  .site-nav__toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 2.75rem;
+    padding: 0.35rem 0.85rem;
+    font-weight: 600;
+    font-size: 0.95rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    cursor: pointer;
+    list-style: none;
+    user-select: none;
+  }
+
+  .site-nav__toggle::-webkit-details-marker {
+    display: none;
+  }
+
+  .site-nav__toggle::marker {
+    content: "";
+  }
+
+  .site-nav__icon {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    width: 1rem;
+  }
+
+  .site-nav__icon span {
+    display: block;
+    height: 2px;
+    border-radius: 1px;
+    background: currentColor;
+  }
+
+  .site-nav__menu[open] .site-nav__toggle {
+    background: var(--surface-2);
+  }
+
+  .site-nav .site-nav__list {
+    position: absolute;
+    z-index: 20;
+    top: 100%;
+    left: 0;
+    right: 0;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-2) var(--gutter) var(--space-4);
+    background: var(--bg);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 8px 16px rgb(0 0 0 / 0.12);
+  }
+
+  .site-nav__list a {
+    display: block;
+    padding-block: var(--space-3);
+    font-size: 1.05rem;
+    color: var(--text);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .site-nav__list li:last-child a {
+    border-bottom: 0;
   }
 }
 

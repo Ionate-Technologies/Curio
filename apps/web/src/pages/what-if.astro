@@ -41,7 +41,11 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
       </p>
     </section>
 
-    <section class="section wi-controls" aria-labelledby="wi-change-title">
+    <p class="section note wi-offline" id="wi-offline" hidden>
+      The controls for world B and for pushing appear here once live physics has loaded. Without it,
+      world A plays a recorded scene with the dataset's own push.
+    </p>
+    <section class="section wi-controls" id="wi-controls" aria-labelledby="wi-change-title">
       <h2 id="wi-change-title" class="visually-hidden">What differs in world B</h2>
       <div class="wi-field">
         <label for="wi-object">Object to change</label>
@@ -76,7 +80,7 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
       <div class="wi-world">
         <h2 class="wi-world__title"><span class="wi-tag">A</span> World A: the original scene</h2>
         <ReplayPlayer id="wi-a" label="World A: the scene as generated" autoplay={false}>
-          Filled shapes: world A. Dashed: the changed object in world B.
+          <span id="wi-a-caption">Filled shapes: world A. Dashed: the changed object in world B.</span>
         </ReplayPlayer>
       </div>
       <div class="wi-world">
@@ -87,7 +91,7 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
           label="World B: the same scene with one hidden property of one object changed"
           autoplay={false}
         >
-          Filled shapes: world B. Dashed: the changed object in world A. Plays in step with world A.
+          <span id="wi-b-caption">Filled shapes: world B. Dashed: the changed object in world A. Plays in step with world A.</span>
         </ReplayPlayer>
       </div>
     </div>
@@ -96,7 +100,7 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
       <p class="wi-now" id="wi-now" aria-live="polite">Loading...</p>
       <p class="wi-hint" id="wi-hint" aria-live="polite" hidden></p>
       <p class="wi-diff" id="wi-diff" aria-live="polite" hidden></p>
-      <div class="wi-buttons">
+      <div class="wi-buttons" id="wi-buttons">
         <button type="button" class="button" id="wi-reset" disabled>Reset push</button>
         <button type="button" class="button" id="wi-random" disabled>New random scene</button>
         <label class="wi-inline">
@@ -185,6 +189,14 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
   const stepsList = el<HTMLOListElement>("wi-steps");
   const statusLine = el<HTMLParagraphElement>("wi-status");
   const retryBtn = el<HTMLButtonElement>("wi-retry");
+  const controlsSection = el<HTMLElement>("wi-controls");
+  const buttonsRow = el<HTMLDivElement>("wi-buttons");
+  const offlineNote = el<HTMLParagraphElement>("wi-offline");
+  const captionA = el<HTMLSpanElement>("wi-a-caption");
+  const CAPTION_A_LIVE = captionA.textContent ?? "";
+  const captionB = el<HTMLSpanElement>("wi-b-caption");
+  const CAPTION_B_LIVE = captionB.textContent ?? "";
+  const CAPTION_A_RECORDED = "A recorded scene with the dataset's own push. World B needs live physics.";
   const radios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="wi-prop"]'));
 
   /** Slider range and step per property (all inside curio_web.py's OVERRIDE_LIMITS). */
@@ -583,7 +595,7 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
         stepsList.hidden = s.state === "idle";
       }
       statusLine.dataset.kind = s.state === "failed" ? "error" : "info";
-      retryBtn.hidden = s.state !== "failed";
+      retryBtn.hidden = s.state !== "failed" || s.unsupported === true;
       switch (s.state) {
         case "ready": {
           const v = s.versions;
@@ -592,12 +604,15 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
             ? `Ready: Python ${v.python}, numpy ${v.numpy}, pymunk ${v.pymunk} (Chipmunk ${v.chipmunk}).${time}`
             : `Ready.${time}`;
           fallbackShown = false;
+          setOffline(false);
           rerun({ a: true });
           break;
         }
         case "failed":
-          statusLine.textContent = `Live physics could not load: ${s.error ?? "unknown error"}. This page needs it to build the two worlds. World A shows a recorded scene instead.`;
-          void showFallback(s.error ?? "unknown error");
+          statusLine.textContent = s.unsupported
+            ? `Live physics cannot run in this browser: ${s.error ?? "unknown error"}. This page needs it to build the two worlds. World A shows a recorded scene instead; to compare two worlds, open this page in a current version of Firefox, Safari, Chrome or Edge.`
+            : `Live physics could not load: ${s.error ?? "unknown error"}. This page needs it to build the two worlds. World A shows a recorded scene instead.`;
+          void showFallback(s.error ?? "unknown error", s.unsupported === true);
           break;
         case "idle":
           statusLine.textContent = "Not loaded.";
@@ -609,14 +624,30 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
       setControlsEnabled();
     }
 
-    async function showFallback(error: string): Promise<void> {
+    /** Without live physics there is no world B to change or push, so its controls are hidden
+     * (not left visible and disabled) and neither caption mentions the other world's dashed outline. */
+    function setOffline(offline: boolean): void {
+      controlsSection.hidden = offline;
+      buttonsRow.hidden = offline;
+      offlineNote.hidden = !offline;
+      captionA.textContent = offline ? CAPTION_A_RECORDED : CAPTION_A_LIVE;
+      captionB.textContent = offline ? "World B is built only with live physics." : CAPTION_B_LIVE;
+    }
+
+    async function showFallback(error: string, unsupported = false): Promise<void> {
       if (fallbackShown) return;
       fallbackShown = true;
+      setOffline(true);
       nowLine.textContent = "Live physics is not available, so the two worlds cannot be built.";
       setHint(null);
       diffLine.hidden = true;
       b.setReplay(null);
-      b.setMessage(`World B needs live physics, which could not load (${error}).`, "error");
+      b.setMessage(
+        unsupported
+          ? `World B needs live physics, which this browser cannot run (${error}).`
+          : `World B needs live physics, which could not load (${error}).`,
+        "error",
+      );
       try {
         const index = await loadReplayIndex();
         const entry =
@@ -641,6 +672,7 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
 
     retryBtn.addEventListener("click", () => {
       a.setOptions({ loop: false });
+      setOffline(false);
       worldA = null;
       worldB = null;
       start();
@@ -910,7 +942,8 @@ const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
   }
 
   .wi-below [hidden],
-  .wi-box [hidden] {
+  .wi-box [hidden],
+  .wi-controls[hidden] {
     display: none;
   }
 </style>

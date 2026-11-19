@@ -43,9 +43,11 @@ jobs:
         run: pnpm exec astro check
       - name: Build
         run: pnpm build
-      - name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+      - name: Install browsers
+        # Chromium runs every test; Firefox and WebKit run the page-load, interaction and
+        # live-physics tests (see playwright.config.ts).
+        run: pnpm exec playwright install --with-deps chromium firefox webkit
       - name: Smoke tests
-        # The live-physics test downloads Pyodide and pymunk; it runs here too but may be
+        # The live-physics tests download Pyodide and pymunk; they run here too but may be
         # skipped with --grep-invert @network if the runner has no network access.
         run: pnpm test:e2e

@@ -385,12 +385,33 @@ import { href, REPO_URL } from "../lib/site";
         describePreset();
       }
       seedInput.value = String(seed);
+      syncRecordedSelect(preset, seed);
 
       const where = opts.origin === "recorded" ? "Recorded scene" : "Simulated in this browser";
       nowLine.textContent = `${where}: ${presetName(preset)}, seed ${seed}, ${describeAction(replay, opts.source)}.`;
       setHint(replay.action ? null : "Drag from an object to push it, or press Play to watch it with no push.");
       renderHidden();
       updateButtons();
+    }
+
+    /** The placeholder option shown while the scene on screen is not one of the recorded ones. */
+    const NOT_RECORDED = "";
+
+    /** Keep the "Recorded scene" dropdown honest: select the scene on screen if it is a recorded
+     * one (same preset and seed), otherwise the "Not a recorded scene" placeholder. */
+    function syncRecordedSelect(preset: string, seed: number): void {
+      const entry = index.find((r) => r.preset === preset && r.seed === seed);
+      if (entry) {
+        recordedSelect.value = entry.id;
+        return;
+      }
+      let placeholder = recordedSelect.querySelector<HTMLOptionElement>(`option[value="${NOT_RECORDED}"]`);
+      if (!placeholder && index.length > 0) {
+        placeholder = new Option("Not a recorded scene", NOT_RECORDED);
+        placeholder.disabled = true;
+        recordedSelect.prepend(placeholder);
+      }
+      if (placeholder) recordedSelect.value = NOT_RECORDED;
     }
 
     async function showRecorded(entry: ReplayIndexEntry): Promise<void> {
@@ -504,7 +525,9 @@ import { href, REPO_URL } from "../lib/site";
           break;
         }
         case "failed": {
-          statusLine.textContent = `Live physics could not start: ${s.error ?? "unknown error"}. The recorded scenes still play. You can try again.`;
+          statusLine.textContent = s.unsupported
+            ? `Live physics cannot run in this browser: ${s.error ?? "unknown error"}. The recorded scenes still play; to push objects yourself, open this page in a current version of Firefox, Safari, Chrome or Edge.`
+            : `Live physics could not start: ${s.error ?? "unknown error"}. The recorded scenes still play. You can try again.`;
           const hadRequest = queued !== null && queued.kind !== "hidden";
           queued = null;
           setHint(
@@ -518,7 +541,7 @@ import { href, REPO_URL } from "../lib/site";
           statusLine.textContent =
             "Loading in the background; the page stays usable. On a slow connection this can take a while.";
       }
-      startBtn.hidden = s.state === "ready";
+      startBtn.hidden = s.state === "ready" || (s.state === "failed" && s.unsupported === true);
       startBtn.disabled = s.state !== "idle" && s.state !== "failed";
       startBtn.textContent = s.state === "failed" ? "Try again" : "Start live physics";
       if (s.state === "ready" || s.state === "failed") renderHidden();
