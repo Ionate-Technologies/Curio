@@ -12,12 +12,13 @@ files it generated last time, then writes fresh ones.
 
 Stages (all paths below are relative to apps/web):
 
-1. `replays`: about 12 single-experiment scenes as replay JSON v1 (`curio.data.replay`), without
+1. `replays`: about 24 single-experiment scenes as replay JSON v1 (`curio.data.replay`), without
    hidden labels and with velocities, plus `public/replays/index.json`. Scenes are chosen by a
    rule, not by a list of seeds: scan seeds 0, 1, 2, ... of a preset and keep the first ones that
    are visually interesting (enough contact onsets and at least one object-object collision) and
-   fill a quota of object counts with and without ramps. Seeds used by the train/val splits are
-   skipped, so a model is never shown a scene it was trained on.
+   fill a quota of object counts with and without ramps, then a few extra train scenes for
+   variety (many collisions, an object left resting on another), then 3 per OOD preset. Seeds
+   used by the train/val splits are skipped, so a model is never shown a scene it was trained on.
 2. `predictions`: for each replay, autoregressive rollouts of the graph model, the MLP and the
    constant-velocity floor, from the first `history` true frames to the end of the experiment,
    through the same predictor classes the eval runner scores (`TorchPredictor`,
@@ -97,8 +98,16 @@ TRAIN_QUOTA: tuple[tuple[int, bool, int], ...] = (
 """(object count, has a ramp, how many) for the train-preset replays: 8 scenes that cover every
 train object count with and without ramps, weighted towards ramps because they are the most
 varied geometry."""
+TRAIN_EXTRA: tuple[tuple[str, int], ...] = (("collisions", 2), ("stacked", 2))
+"""(feature, how many) extra train-preset replays for the gallery, after the quota: scenes with
+at least `MANY_COLLISIONS` object-object collisions, and scenes that end with one object resting
+on another (`stacked_pairs`). Same interest rule; seeds already chosen are skipped."""
+MANY_COLLISIONS: int = 4
 OOD_PRESETS: tuple[str, ...] = tuple(p for p in RANGES if p != "train")
-"""One replay per OOD preset, chosen by the same interest rule (no quota)."""
+OOD_PER_PRESET: int = 3
+"""Replays per OOD preset, chosen by the same interest rule (no quota)."""
+REST_SPEED: float = 5.0
+"""px/s: below this speed in the last frame an object counts as at rest (`stacked_pairs`)."""
 MAX_SCAN: int = 5000
 """Give up after this many seeds per preset: the rule is far looser than this needs."""
 
@@ -207,6 +216,8 @@ class SceneStats:
     contact_onsets: int
     object_collisions: int
     pushed_object: int
+    stacked_pairs: int = 0
+    """Pairs that end the experiment at rest with one object on top of the other."""
 
 
 def bounding_radius(shape: float, size: float) -> float:
@@ -254,7 +265,32 @@ def scene_stats(
         contact_onsets=int(onsets.sum()),
         object_collisions=pairs,
         pushed_object=int(round(float(action[0]))),
+        stacked_pairs=stacked_pairs(obs[-1], mask),
     )
+
+
+def stacked_pairs(frame: np.ndarray, mask: np.ndarray) -> int:
+    """Pairs (i on j) in one frame [6, 8] where both are at rest (speed < `REST_SPEED`), i's
+    centre is above j's by at least half their summed sizes and horizontally within j's
+    footprint, and they touch (bounding radii + slack). A rough "stacking" detector for the
+    gallery's variety quota, not a physics claim."""
+    ids = [int(i) for i in np.flatnonzero(np.asarray(mask, dtype=bool))]
+    f = np.asarray(frame, dtype=np.float64)
+    resting = {i for i in ids if np.hypot(f[i, 2], f[i, 3]) < REST_SPEED}
+    count = 0
+    for i in resting:
+        for j in resting:
+            if i == j:
+                continue
+            dx, dy = f[i, 0] - f[j, 0], f[i, 1] - f[j, 1]
+            touch = bounding_radius(f[i, 6], f[i, 7]) + bounding_radius(f[j, 6], f[j, 7])
+            if (
+                dy >= 0.5 * (f[i, 7] + f[j, 7])
+                and abs(dx) <= f[j, 7]
+                and math.hypot(dx, dy) <= touch + TOUCH_SLACK_PX
+            ):
+                count += 1
+    return count
 
 
 def trajectory_stats(traj: Trajectory) -> SceneStats:
@@ -265,6 +301,15 @@ def trajectory_stats(traj: Trajectory) -> SceneStats:
 
 def is_interesting(s: SceneStats) -> bool:
     return s.contact_onsets >= MIN_CONTACT_ONSETS and s.object_collisions >= MIN_OBJECT_COLLISIONS
+
+
+def has_feature(s: SceneStats, feature: str) -> bool:
+    """Whether a scene shows one of the `TRAIN_EXTRA` features."""
+    if feature == "collisions":
+        return s.object_collisions >= MANY_COLLISIONS
+    if feature == "stacked":
+        return s.stacked_pairs >= 1
+    raise ValueError(f"unknown feature {feature!r}")
 
 
 def training_seeds(data_dir: Path) -> tuple[set[int], list[str]]:
@@ -314,18 +359,37 @@ def choose_replays(exclude: set[int], start: int = 0) -> list[Chosen]:
             chosen.append(Chosen(f"train-{seed}", seed, "train", s))
     if any(need.values()):
         raise RuntimeError(f"train quota not filled within {MAX_SCAN} seeds: {need}")
-    for preset in OOD_PRESETS:
+    taken = {c.seed for c in chosen}
+    for feature, count in TRAIN_EXTRA:
+        found = 0
         for seed in range(start, start + MAX_SCAN):
+            if found == count:
+                break
+            if seed in exclude or seed in taken:
+                continue
+            scene = generate_scene(seed, RANGES["train"])
+            s = trajectory_stats(simulate(scene, default_action(seed, scene.n_objects)))
+            if is_interesting(s) and has_feature(s, feature):
+                found += 1
+                taken.add(seed)
+                chosen.append(Chosen(f"train-{seed}", seed, "train", s))
+        if found < count:
+            raise RuntimeError(f"only {found} train scenes with {feature} in {MAX_SCAN} seeds")
+    for preset in OOD_PRESETS:
+        found = 0
+        for seed in range(start, start + MAX_SCAN):
+            if found == OOD_PER_PRESET:
+                break
             if seed in exclude:
                 continue
             scene = generate_scene(seed, RANGES[preset])
             traj = simulate(scene, default_action(seed, scene.n_objects))
             s = trajectory_stats(traj)
             if is_interesting(s):
+                found += 1
                 chosen.append(Chosen(f"{preset.replace('_', '-')}-{seed}", seed, preset, s))
-                break
-        else:
-            raise RuntimeError(f"no interesting {preset} scene within {MAX_SCAN} seeds")
+        if found < OOD_PER_PRESET:
+            raise RuntimeError(f"only {found} interesting {preset} scenes in {MAX_SCAN} seeds")
     chosen.sort(key=lambda c: (c.preset != "train", c.preset, c.stats.n_objects, c.seed))
     return chosen
 
@@ -363,6 +427,7 @@ def export_replays(web: Path, chosen: Sequence[Chosen], checked: list[str]) -> d
                 "pushed_object": c.stats.pushed_object,
                 "contact_onsets": c.stats.contact_onsets,
                 "object_collisions": c.stats.object_collisions,
+                "stacked_pairs": c.stats.stacked_pairs,
             }
         )
     index = {
@@ -372,10 +437,12 @@ def export_replays(web: Path, chosen: Sequence[Chosen], checked: list[str]) -> d
             "rule": (
                 "scan seeds upward from 0 per preset; keep a scene if it has at least "
                 f"{MIN_CONTACT_ONSETS} contact onsets and at least {MIN_OBJECT_COLLISIONS} "
-                "object-object collision, filling a train quota by object count and ramp; "
-                "one scene per OOD preset"
+                "object-object collision, filling a train quota by object count and ramp, then "
+                f"extra train scenes with at least {MANY_COLLISIONS} object-object collisions or "
+                f"an object resting on another at the end; {OOD_PER_PRESET} scenes per OOD preset"
             ),
             "train_quota": [{"n_objects": n, "has_ramp": r, "count": k} for n, r, k in TRAIN_QUOTA],
+            "train_extra": [{"feature": f, "count": k} for f, k in TRAIN_EXTRA],
             "excluded_seeds_of_splits": checked,
         },
         "generator": "scripts/export_site_data.py",

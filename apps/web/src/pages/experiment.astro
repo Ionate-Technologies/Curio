@@ -1,0 +1,1106 @@
+---
+/**
+ * Watch Curio experiment: recorded runs of the learned active loop, two strategies side by side.
+ * For each scene, strategy and round: the push, the true trajectory it produced, and the
+ * ensemble's mass belief after it (members, mean, spread) next to the true mass.
+ *
+ * Data: public/experiments/ from scripts/export_site_experiments.py. The summary table and its
+ * captions are rendered at build time from experiments/index.json; the players and charts load
+ * the per-scene files in the browser. Nothing numeric is typed into this page.
+ */
+import Base from "../layouts/Base.astro";
+import ReplayPlayer from "../components/ReplayPlayer.astro";
+import { parseExperimentIndex, parseExperimentScene, type StrategyAggregate } from "../lib/experiment";
+import { readPublicJson } from "../lib/publicData";
+import { formatNumber } from "../lib/results";
+import { href } from "../lib/site";
+
+const index = parseExperimentIndex(readPublicJson("experiments/index.json"));
+const strategies = index.strategies;
+const agg = (name: string): StrategyAggregate => {
+  const a = index.aggregate[name];
+  if (!a) throw new Error(`experiments/index.json: no aggregate for "${name}"`);
+  return a;
+};
+const has = (name: string): boolean => strategies.some((s) => s.name === name);
+const defaultA = has("info_gain") ? "info_gain" : (strategies[0]?.name ?? "");
+const defaultB = has("info_gain_naive")
+  ? "info_gain_naive"
+  : (strategies.find((s) => s.name !== defaultA)?.name ?? defaultA);
+
+const PRESET_LABEL: Record<string, string> = {
+  train: "Training distribution",
+  ood_mass: "Heavier objects (OOD mass)",
+};
+const presetLabel = (p: string): string => PRESET_LABEL[p] ?? p;
+const nTrain = index.scenes.filter((s) => s.preset === "train").length;
+const nOod = index.scenes.length - nTrain;
+const oodPresets = [...new Set(index.scenes.filter((s) => s.preset !== "train").map((s) => s.preset))];
+
+const pct = (v: number): string => formatNumber(v, { digits: 0, percent: true, unit: "%" });
+
+// Facts for the captions, computed from the exported summaries (never typed).
+const naive = has("info_gain_naive") ? agg("info_gain_naive") : null;
+const others = strategies.filter((s) => s.name !== "info_gain_naive").map((s) => ({ ...s, a: agg(s.name) }));
+const othersAllCovered = others.every((o) => o.a.scenes_all_pushed === o.a.n_scenes);
+const naiveNeverCovers = naive !== null && naive.scenes_all_pushed === 0;
+const naiveSingleObjectScenes = index.scenes.filter((s) => s.summary.info_gain_naive?.distinct === 1).length;
+const scenesTotal = index.scenes.length;
+const members = index.members.length;
+
+// Guards for the explanatory captions: read the scene files at build time and show a sentence
+// only if the exported data supports it.
+const sceneFiles = index.scenes.map((s) => parseExperimentScene(readPublicJson(s.file), s.file));
+/** Round-0 spread is narrow: every object's across-member std below 5% of its mean. */
+const round0Narrow = sceneFiles.every((sc) =>
+  sc.strategies.every((r) => {
+    const c = r.rounds[0];
+    return c !== undefined && c.mass_std.every((sd, k) => sd < 0.05 * (c.mass_mean[k] ?? Infinity));
+  }),
+);
+/** The spread-only score's never-pushed objects end within 10% of their round-0 estimate, and its
+ * final mass error is the highest of all strategies. */
+const naiveUnpushedStay =
+  naive !== null &&
+  others.every((o) => o.a.mean_mass_rel_error_last < naive.mean_mass_rel_error_last) &&
+  sceneFiles.every((sc) => {
+    const r = sc.strategies.find((s) => s.name === "info_gain_naive");
+    if (!r) return false;
+    const first = r.rounds[0];
+    const last = r.rounds[sc.budget];
+    if (!first || !last) return false;
+    const pushed = new Set(r.rounds.map((c) => c.action?.object_id));
+    return sc.objects.every((o, k) => {
+      if (pushed.has(o.id)) return true;
+      const m0 = first.mass_mean[k] ?? NaN;
+      return Math.abs((last.mass_mean[k] ?? NaN) - m0) < 0.1 * m0;
+    });
+  });
+/** In every OOD scene, every strategy's final estimate of every object is below every true mass. */
+const oodAllBelowTruth = sceneFiles
+  .filter((sc) => sc.preset !== "train")
+  .every((sc) => {
+    const lowestTruth = Math.min(...sc.true_mass);
+    return sc.strategies.every((r) => (r.rounds[sc.budget]?.mass_mean ?? [Infinity]).every((m) => m < lowestTruth));
+  });
+---
+
+<Base
+  title="Watch Curio experiment"
+  description="Recorded runs of Curio's active loop: which object each strategy pushed in each round, and how the model's mass estimates moved."
+>
+  <div class="container xp">
+    <header class="prose">
+      <p class="eyebrow">Milestone 5: choosing experiments</p>
+      <h1>Watch Curio experiment</h1>
+      <p class="lead">
+        In each round, a strategy picks one push from a list of candidates, the simulator runs it, and
+        Curio updates its estimate of every object's mass from all pushes so far. Pick a scene and two
+        strategies, then step through the rounds.
+      </p>
+    </header>
+
+    <section class="section xp__stage" aria-labelledby="xp-stage-title">
+      <h2 id="xp-stage-title" class="visually-hidden">Scene, strategies and rounds</h2>
+
+      <div class="xp__controls">
+        <div class="xp__field">
+          <label for="xp-scene">Scene</label>
+          <select id="xp-scene" disabled>
+            {
+              [...new Set(index.scenes.map((s) => s.preset))].map((preset) => (
+                <optgroup label={presetLabel(preset)}>
+                  {index.scenes
+                    .filter((s) => s.preset === preset)
+                    .map((s) => (
+                      <option value={s.id}>
+                        {`Scene ${s.unit.index}: ${s.n_objects} objects, ${
+                          s.n_ramps === 0 ? "no ramp" : `${s.n_ramps} ramp${s.n_ramps === 1 ? "" : "s"}`
+                        }`}
+                      </option>
+                    ))}
+                </optgroup>
+              ))
+            }
+          </select>
+        </div>
+        <div class="xp__field">
+          <label for="xp-a">Left</label>
+          <select id="xp-a" disabled>
+            {strategies.map((s) => <option value={s.name} selected={s.name === defaultA}>{s.label}</option>)}
+          </select>
+        </div>
+        <div class="xp__field">
+          <label for="xp-b">Right</label>
+          <select id="xp-b" disabled>
+            {strategies.map((s) => <option value={s.name} selected={s.name === defaultB}>{s.label}</option>)}
+          </select>
+        </div>
+      </div>
+
+      <div class="xp__rounds" role="group" aria-label="Rounds">
+        <button type="button" class="button" id="xp-prev" disabled>Previous round</button>
+        <label class="xp__round-scrub">
+          <span id="xp-round-label" class="num" aria-live="polite">Round 0 of {index.budget}</span>
+          <input type="range" id="xp-round" min="0" max={index.budget} step="1" value="0" disabled />
+        </label>
+        <button type="button" class="button" id="xp-next" disabled>Next round</button>
+        <button type="button" class="button" id="xp-auto" aria-pressed="false" disabled>Play all rounds</button>
+      </div>
+
+      <div class="xp__pair">
+        {
+          (["a", "b"] as const).map((side) => (
+            <section class="xp__col" aria-labelledby={`xp-title-${side}`} data-side={side}>
+              <h3 id={`xp-title-${side}`} class="xp__title" data-title>
+                {side === "a" ? "Left" : "Right"}
+              </h3>
+              <p class="xp__desc muted" data-desc />
+              <ReplayPlayer
+                id={`xp-player-${side}`}
+                autoplay={false}
+                label={`Recorded push of the selected round, ${side === "a" ? "left" : "right"} strategy`}
+              />
+              <p class="xp__push" data-push aria-live="polite" />
+              <div class="xp__mass" data-mass>
+                <p class="muted">Loading...</p>
+              </div>
+            </section>
+          ))
+        }
+      </div>
+      <p class="xp__legend muted">
+        <span class="xp-key xp-key--band" aria-hidden="true"></span> training mass range
+        <span class="xp-key xp-key--member" aria-hidden="true"></span> one ensemble member
+        <span class="xp-key xp-key--spread" aria-hidden="true"></span> mean plus or minus one standard deviation across members
+        <span class="xp-key xp-key--mean" aria-hidden="true"></span> ensemble mean (Curio's estimate)
+        <span class="xp-key xp-key--truth" aria-hidden="true"></span> true mass
+      </p>
+
+      <figure class="xp__chart">
+        <figcaption>
+          <h3>Mass error over rounds</h3>
+          <p class="muted">
+            Mean over the scene's objects of |estimated mass &minus; true mass| / true mass, after each round,
+            for the two strategies shown. Round 0 is before any push. Click the chart to jump to a round.
+          </p>
+        </figcaption>
+        <div id="xp-error" class="xp__chart-body"><p class="muted">Loading...</p></div>
+      </figure>
+      <p id="xp-status" class="xp__status" role="status" hidden></p>
+    </section>
+
+    <section class="section prose" aria-labelledby="xp-summary-title">
+      <h2 id="xp-summary-title">What the strategies did, over all {scenesTotal} scenes</h2>
+      <p>
+        Every strategy got the same scenes, the same candidate pushes in each round and the same
+        {index.budget}-round budget. The table counts what they did with them.
+      </p>
+      <div class="xp__table-wrap">
+        <table class="xp__table">
+          <caption class="visually-hidden">Coverage of objects and mass error, per strategy, over the exported scenes</caption>
+          <thead>
+            <tr>
+              <th scope="col">Strategy</th>
+              <th scope="col">Objects pushed at least once</th>
+              <th scope="col">Scenes with every object pushed</th>
+              <th scope="col">Repeat pushes while an object was still unpushed</th>
+              <th scope="col">Mass error, round 0</th>
+              <th scope="col">Mass error, round {index.budget}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              strategies.map((s) => {
+                const a = agg(s.name);
+                return (
+                  <tr>
+                    <th scope="row">{s.label}</th>
+                    <td class="num">{a.distinct_total} of {a.objects_total}</td>
+                    <td class="num">{a.scenes_all_pushed} of {a.n_scenes}</td>
+                    <td class="num">{a.repeats_while_unpushed_total}</td>
+                    <td class="num">{pct(a.mean_mass_rel_error_first)}</td>
+                    <td class="num">{pct(a.mean_mass_rel_error_last)}</td>
+                  </tr>
+                );
+              })
+            }
+          </tbody>
+        </table>
+      </div>
+      <p class="muted xp__table-note">
+        Mass error: mean over the scene's objects of |estimate &minus; truth| / truth, averaged over the
+        scenes. Round 0 is the same for every strategy, because no push has been made yet.
+      </p>
+
+      {
+        naive && (
+          <p>
+            {naiveNeverCovers
+              ? `The spread-only information-gain score never pushed every object in any of the ${naive.n_scenes} scenes. `
+              : `The spread-only information-gain score pushed every object in ${naive.scenes_all_pushed} of the ${naive.n_scenes} scenes. `}
+            {naiveSingleObjectScenes > 0 &&
+              `In ${naiveSingleObjectScenes} of them it pushed one object in every round. `}
+            {`It spent ${naive.repeats_while_unpushed_total} rounds pushing an object it had already pushed while another object had not been pushed at all.`}
+            {othersAllCovered &&
+              ` The other strategies (${others.map((o) => o.label.toLowerCase()).join(", ")}) pushed every object in every scene.`}
+          </p>
+        )
+      }
+      {
+        naive && naive.repeats_while_unpushed_total > 0 && round0Narrow && (
+          <p>
+            Why: Curio's estimate is the mean of {members} independently trained models. Before any push
+            (round 0 in the mass charts), the models give every object much the same middling mass and
+            agree closely, so the spread bars are narrow even though nothing is known yet. The spread-only
+            score rewards pushes that are expected to shrink that spread, and an object nobody has pushed
+            has little spread to shrink, so the score keeps choosing more pushes on an object it has
+            already pushed. The corrected information-gain score counts a never-pushed object as having the
+            full uncertainty of the training mass range, which makes a first push worth more than a repeat.
+            {naiveUnpushedStay &&
+              " Objects the spread-only score never pushed keep an estimate close to their round-0 guess, which is why its mass error after the last round is the highest in the table."}
+          </p>
+        )
+      }
+      <p>
+        The <a href={href("/results/")}>Results</a> page compares the strategies over many more scenes.
+      </p>
+      {
+        nOod > 0 && oodAllBelowTruth && (
+          <p>
+            The last {nOod} scenes ({oodPresets.map(presetLabel).join(", ")}) have objects heavier than any in
+            training. There, after {index.budget} rounds, every strategy's estimate of every object is still
+            below every true mass: pushes move the estimates up from the round-0 guess, but not to the
+            truth.
+          </p>
+        )
+      }
+
+      <aside class="note caveat">
+        <p><strong>Read this with care.</strong></p>
+        <ul>
+          <li>
+            These are {scenesTotal} single runs ({nTrain} from the training distribution, {nOod} out of
+            distribution), picked by a fixed rule: the first scenes of the evaluation run with at least {index.min_objects} objects.
+            They show what the strategies do, not how much better one is than another.
+          </li>
+          <li>
+            The spread bars are the disagreement between {members} models. That is not a calibrated
+            uncertainty: as explained above, it is narrow on objects nobody has pushed, where nothing is
+            known about their mass.
+          </li>
+          <li>
+            The true mass is drawn for comparison only. The models never see it; they see positions,
+            velocities, shapes and sizes, and the pushes.
+          </li>
+          <li>Trajectories are shown at 30 frames per second, every second recorded frame.</li>
+        </ul>
+      </aside>
+
+      <p class="muted xp__provenance">
+        Data: <code>{index.generator}</code>, ensemble members <code>{index.members.join(", ")}</code>,
+        {` ${index.n_candidates}`} candidate pushes per round. The loop, strategies and settings are those of
+        <code>scripts/run_active_learned.py</code>, and each training-distribution scene is the same scene
+        (unit seed {index.unit_seed}) as in that evaluation run.
+      </p>
+    </section>
+  </div>
+</Base>
+
+<script>
+  import { getPlayer, type PlayerApi } from "../lib/player";
+  import { drawArrow } from "../lib/render";
+  import { slotColour } from "../lib/render";
+  import { formatNumber } from "../lib/results";
+  import {
+    loadExperimentIndex,
+    loadExperimentScene,
+    pushCounts,
+    roundReplay,
+    type ExperimentIndexV1,
+    type ExperimentSceneV1,
+    type StrategyRun,
+  } from "../lib/experiment";
+
+  const COLOUR_NAMES = ["orange", "blue", "green", "pink", "yellow", "violet"];
+  /** Seconds a finished round stays on screen before "Play all rounds" moves on. */
+  const ROUND_HOLD_MS = 900;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+
+  type Side = "a" | "b";
+
+  const sceneSel = document.getElementById("xp-scene") as HTMLSelectElement;
+  const sel: Record<Side, HTMLSelectElement> = {
+    a: document.getElementById("xp-a") as HTMLSelectElement,
+    b: document.getElementById("xp-b") as HTMLSelectElement,
+  };
+  const prev = document.getElementById("xp-prev") as HTMLButtonElement;
+  const next = document.getElementById("xp-next") as HTMLButtonElement;
+  const auto = document.getElementById("xp-auto") as HTMLButtonElement;
+  const slider = document.getElementById("xp-round") as HTMLInputElement;
+  const roundLabel = document.getElementById("xp-round-label") as HTMLElement;
+  const errorRoot = document.getElementById("xp-error") as HTMLElement;
+  const status = document.getElementById("xp-status") as HTMLElement;
+  const cols: Record<Side, HTMLElement> = {
+    a: document.querySelector('.xp__col[data-side="a"]') as HTMLElement,
+    b: document.querySelector('.xp__col[data-side="b"]') as HTMLElement,
+  };
+
+  function part(side: Side, name: string): HTMLElement {
+    return cols[side].querySelector(`[data-${name}]`) as HTMLElement;
+  }
+
+  function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] {
+    const e = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, String(v));
+    return e;
+  }
+
+  const fmt = (v: number, digits = 2): string => formatNumber(v, { digits });
+  const pct = (v: number): string => formatNumber(v, { digits: 0, percent: true, unit: "%" });
+
+  function objectName(scene: ExperimentSceneV1, k: number): string {
+    const o = scene.objects[k];
+    if (!o) return `Object ${k}`;
+    const colour = COLOUR_NAMES[o.id % COLOUR_NAMES.length] ?? "grey";
+    return `${colour[0]?.toUpperCase()}${colour.slice(1)} ${o.shape === "box" ? "box" : "circle"}`;
+  }
+
+  function objectIndex(scene: ExperimentSceneV1, id: number): number {
+    return scene.objects.findIndex((o) => o.id === id);
+  }
+
+  /** Per-object rows: label, numbers, and a strip with members, spread, mean and truth. */
+  function renderMass(root: HTMLElement, scene: ExperimentSceneV1, run: StrategyRun, round: number): void {
+    const cell = run.rounds[round];
+    if (!cell) return;
+    const counts = pushCounts(scene, run, round);
+    const pushedNow = cell.action ? objectIndex(scene, cell.action.object_id) : -1;
+    const values = [
+      ...scene.true_mass,
+      ...scene.mass_range.train,
+      ...scene.mass_range.preset,
+      ...cell.mass_members.flat(),
+      ...cell.mass_mean.map((m, k) => m + (cell.mass_std[k] ?? 0)),
+    ];
+    const hi = Math.max(...values) * 1.06;
+    const x = (v: number): string => `${Math.max(0, Math.min(100, (v / hi) * 100)).toFixed(2)}%`;
+    const [tlo, thi] = scene.mass_range.train;
+
+    const list = el("ul", "xp-mass");
+    scene.objects.forEach((o, k) => {
+      const li = el("li", "xp-mass__row");
+      if (k === pushedNow) li.classList.add("xp-mass__row--now");
+      const head = el("div", "xp-mass__head");
+      const name = el("span", "xp-mass__name");
+      const sw = el("span", `xp-mass__swatch xp-mass__swatch--${o.shape}`);
+      sw.style.background = slotColour(o.id);
+      sw.setAttribute("aria-hidden", "true");
+      const n = counts[k] ?? 0;
+      name.append(sw, `${objectName(scene, k)}, pushed ${n === 0 ? "never" : n === 1 ? "once" : `${n} times`}`);
+      const nums = el(
+        "span",
+        "xp-mass__nums num",
+        `estimate ${fmt(cell.mass_mean[k] ?? NaN)} ± ${fmt(cell.mass_std[k] ?? NaN)}, true ${fmt(scene.true_mass[k] ?? NaN)}`,
+      );
+      head.append(name, nums);
+
+      const strip = el("div", "xp-mass__strip");
+      strip.setAttribute("aria-hidden", "true");
+      const band = el("span", "xp-mass__band");
+      band.style.left = x(tlo);
+      band.style.width = `calc(${x(thi)} - ${x(tlo)})`;
+      const mean = cell.mass_mean[k] ?? 0;
+      const sd = cell.mass_std[k] ?? 0;
+      const spread = el("span", "xp-mass__spread");
+      spread.style.left = x(mean - sd);
+      spread.style.width = `max(2px, calc(${x(mean + sd)} - ${x(mean - sd)}))`;
+      spread.style.background = slotColour(o.id);
+      strip.append(band, spread);
+      for (const m of cell.mass_members) {
+        const dot = el("span", "xp-mass__member");
+        dot.style.left = x(m[k] ?? 0);
+        strip.append(dot);
+      }
+      const meanDot = el("span", "xp-mass__mean");
+      meanDot.style.left = x(mean);
+      meanDot.style.background = slotColour(o.id);
+      const truth = el("span", "xp-mass__truth");
+      truth.style.left = x(scene.true_mass[k] ?? 0);
+      strip.append(meanDot, truth);
+      li.append(head, strip);
+      list.append(li);
+    });
+
+    const axis = el("div", "xp-mass__axis");
+    axis.setAttribute("aria-hidden", "true");
+    const step = hi > 6 ? 2 : hi > 3 ? 1 : 0.5;
+    for (let v = 0; v <= hi; v += step) {
+      const t = el("span", "xp-mass__tick num", formatNumber(v, { digits: step < 1 ? 1 : 0 }));
+      t.style.left = x(v);
+      axis.append(t);
+    }
+    const unit = el("p", "xp-mass__unit muted", "Mass (simulator units)");
+    root.replaceChildren(list, axis, unit);
+  }
+
+  /** Line chart of mass error per round for both strategies, with a cursor on the round. */
+  function renderError(scene: ExperimentSceneV1, runs: Record<Side, StrategyRun>, round: number, onSeek: (r: number) => void): void {
+    const width = Math.max(260, errorRoot.clientWidth);
+    const height = 220;
+    const m = { l: 46, r: 12, t: 12, b: 34 };
+    const w = width - m.l - m.r;
+    const h = height - m.t - m.b;
+    const budget = scene.budget;
+    const series = (["a", "b"] as const).map((s) => runs[s].rounds.map((r) => r.mass_rel_error));
+    const ymaxRaw = Math.max(...series.flat(), 0.01);
+    const stepY = ymaxRaw > 0.8 ? 0.2 : ymaxRaw > 0.4 ? 0.1 : ymaxRaw > 0.2 ? 0.05 : 0.02;
+    const ymax = Math.ceil(ymaxRaw / stepY) * stepY;
+    const xs = (r: number): number => m.l + (r / budget) * w;
+    const ys = (v: number): number => m.t + h - (v / ymax) * h;
+
+    const root = svg("svg", { width, height, viewBox: `0 0 ${width} ${height}`, role: "img", class: "xp-err" });
+    const title = svg("title", {});
+    title.textContent = "Mass error over rounds";
+    const desc = svg("desc", {});
+    desc.textContent = (["a", "b"] as const)
+      .map((s, k) => `${runs[s].label}: ${series[k]!.map((v, r) => `round ${r} ${pct(v)}`).join(", ")}`)
+      .join(". ");
+    root.append(title, desc);
+    for (let v = 0; v <= ymax + 1e-9; v += stepY) {
+      root.append(svg("line", { x1: m.l, x2: m.l + w, y1: ys(v), y2: ys(v), class: "xp-err__grid" }));
+      const t = svg("text", { x: m.l - 6, y: ys(v) + 4, "text-anchor": "end", class: "xp-err__label" });
+      t.textContent = pct(v);
+      root.append(t);
+    }
+    for (let r = 0; r <= budget; r++) {
+      const t = svg("text", { x: xs(r), y: m.t + h + 18, "text-anchor": "middle", class: "xp-err__label" });
+      t.textContent = String(r);
+      root.append(t);
+    }
+    const xl = svg("text", { x: m.l + w / 2, y: height - 2, "text-anchor": "middle", class: "xp-err__label" });
+    xl.textContent = "Round";
+    root.append(xl);
+    root.append(svg("line", { x1: xs(round), x2: xs(round), y1: m.t, y2: m.t + h, class: "xp-err__cursor" }));
+    (["a", "b"] as const).forEach((s, k) => {
+      const pts = series[k]!.map((v, r) => `${xs(r).toFixed(1)},${ys(v).toFixed(1)}`).join(" ");
+      root.append(svg("polyline", { points: pts, class: `xp-err__line xp-err__line--${s}` }));
+      series[k]!.forEach((v, r) => {
+        root.append(svg("circle", { cx: xs(r), cy: ys(v), r: r === round ? 4.5 : 2.5, class: `xp-err__dot xp-err__dot--${s}` }));
+      });
+    });
+    const hit = svg("rect", { x: m.l - 10, y: m.t, width: w + 20, height: h, class: "xp-err__hit" });
+    hit.addEventListener("click", (e) => {
+      const box = root.getBoundingClientRect();
+      const px = ((e as MouseEvent).clientX - box.left) * (width / box.width);
+      onSeek(Math.max(0, Math.min(budget, Math.round(((px - m.l) / w) * budget))));
+    });
+    root.append(hit);
+
+    const legend = el("ul", "xp-err-legend");
+    (["a", "b"] as const).forEach((s) => {
+      const li = el("li");
+      const sw = el("span", `xp-err-legend__swatch xp-err-legend__swatch--${s}`);
+      sw.setAttribute("aria-hidden", "true");
+      const v = runs[s].rounds[round]?.mass_rel_error;
+      li.append(sw, `${runs[s].label}: ${v === undefined ? "" : `${pct(v)} after round ${round}`}`);
+      legend.append(li);
+    });
+    errorRoot.replaceChildren(legend, root);
+  }
+
+  async function main(): Promise<void> {
+    const players: Record<Side, PlayerApi> = {
+      a: await getPlayer("xp-player-a"),
+      b: await getPlayer("xp-player-b"),
+    };
+    let index: ExperimentIndexV1;
+    let scene: ExperimentSceneV1 | null = null;
+    let round = 0;
+    let token = 0;
+    let autoOn = false;
+    let holdTimer = 0;
+    const finished: Record<Side, boolean> = { a: false, b: false };
+
+    function showStatus(text: string | null): void {
+      status.hidden = text === null;
+      status.textContent = text ?? "";
+    }
+
+    function run(side: Side): StrategyRun | undefined {
+      return scene?.strategies.find((s) => s.name === sel[side].value);
+    }
+
+    function updateUrl(): void {
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set("scene", sceneSel.value);
+        url.searchParams.set("left", sel.a.value);
+        url.searchParams.set("right", sel.b.value);
+        url.searchParams.set("round", String(round));
+        history.replaceState(null, "", url);
+      } catch {
+        // Not essential.
+      }
+    }
+
+    function pushText(side: Side): string {
+      const r = run(side);
+      if (!scene || !r) return "";
+      const cell = r.rounds[round];
+      if (!cell?.action) return "Round 0: before any push. Every estimate is the models' prior guess.";
+      const k = objectIndex(scene, cell.action.object_id);
+      const counts = pushCounts(scene, r, round);
+      const times = counts[k] ?? 0;
+      const again = times > 1 ? ` (push number ${times} on this object)` : " (its first push)";
+      const angle = Math.round((cell.action.angle * 180) / Math.PI);
+      return `Round ${round}: pushed the ${objectName(scene, k).toLowerCase()}${again}, impulse ${fmt(cell.action.magnitude, 0)} at ${angle}°.`;
+    }
+
+    function render(play: boolean): void {
+      if (!scene) return;
+      const runs: Partial<Record<Side, StrategyRun>> = {};
+      for (const side of ["a", "b"] as const) {
+        const r = run(side);
+        if (!r) continue;
+        runs[side] = r;
+        part(side, "title").textContent = r.label;
+        part(side, "desc").textContent = index.strategies.find((s) => s.name === r.name)?.description ?? "";
+        finished[side] = false;
+        players[side].setReplay(roundReplay(scene, r, round), { autoplay: false });
+        if (play) players[side].play();
+        part(side, "push").textContent = pushText(side);
+        renderMass(part(side, "mass"), scene, r, round);
+      }
+      if (runs.a && runs.b) renderError(scene, { a: runs.a, b: runs.b }, round, (r) => setRound(r, false, true));
+      slider.value = String(round);
+      roundLabel.textContent = `Round ${round} of ${scene.budget}`;
+      prev.disabled = round <= 0;
+      next.disabled = round >= scene.budget;
+      updateUrl();
+      if (play && round === 0) scheduleNext();
+    }
+
+    function setRound(r: number, play: boolean, user = false): void {
+      if (!scene) return;
+      if (user) stopAuto();
+      round = Math.max(0, Math.min(scene.budget, r));
+      render(play);
+    }
+
+    function scheduleNext(): void {
+      window.clearTimeout(holdTimer);
+      holdTimer = window.setTimeout(() => {
+        if (!autoOn || !scene) return;
+        if (round >= scene.budget) stopAuto();
+        else setRound(round + 1, true);
+      }, ROUND_HOLD_MS);
+    }
+
+    function setAuto(on: boolean): void {
+      autoOn = on;
+      auto.setAttribute("aria-pressed", String(on));
+      auto.textContent = on ? "Stop" : "Play all rounds";
+    }
+
+    function stopAuto(): void {
+      if (!autoOn) return;
+      window.clearTimeout(holdTimer);
+      setAuto(false);
+    }
+
+    for (const side of ["a", "b"] as const) {
+      players[side].onFrame(({ frame, count, ctx, view }) => {
+        const replay = players[side].getReplay();
+        if (replay?.action && frame > 0) {
+          ctx.globalAlpha = 0.35;
+          drawArrow(ctx, view, replay);
+        }
+        if (autoOn && count > 1 && frame === count - 1 && !finished[side]) {
+          finished[side] = true;
+          if (finished.a && finished.b) scheduleNext();
+        }
+      });
+    }
+
+    async function loadScene(id: string, startRound: number): Promise<void> {
+      const entry = index.scenes.find((s) => s.id === id);
+      if (!entry) return;
+      const my = ++token;
+      stopAuto();
+      showStatus(null);
+      try {
+        const data = await loadExperimentScene(entry.file);
+        if (my !== token) return;
+        scene = data;
+        round = Math.max(0, Math.min(data.budget, startRound));
+        slider.max = String(data.budget);
+        render(false);
+      } catch (e) {
+        if (my !== token) return;
+        const message = e instanceof Error ? e.message : String(e);
+        for (const side of ["a", "b"] as const) players[side].setMessage(`This scene could not be loaded. ${message}`, "error");
+        showStatus(`This scene could not be loaded. ${message}`);
+      }
+    }
+
+    try {
+      index = await loadExperimentIndex();
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      showStatus(`The experiment list could not be loaded. ${message}`);
+      return;
+    }
+
+    const params = new URLSearchParams(location.search);
+    const wantScene = params.get("scene");
+    if (wantScene && index.scenes.some((s) => s.id === wantScene)) sceneSel.value = wantScene;
+    for (const [side, key] of [["a", "left"], ["b", "right"]] as const) {
+      const want = params.get(key);
+      if (want && index.strategies.some((s) => s.name === want)) sel[side].value = want;
+    }
+    const wantRound = Number(params.get("round") ?? 0);
+
+    sceneSel.addEventListener("change", () => void loadScene(sceneSel.value, 0));
+    for (const side of ["a", "b"] as const) sel[side].addEventListener("change", () => setRound(round, false, true));
+    prev.addEventListener("click", () => setRound(round - 1, false, true));
+    next.addEventListener("click", () => setRound(round + 1, true, true));
+    slider.addEventListener("input", () => setRound(Number(slider.value), false, true));
+    auto.addEventListener("click", () => {
+      if (autoOn) {
+        stopAuto();
+        return;
+      }
+      setAuto(true);
+      setRound(scene && round >= scene.budget ? 0 : round, true);
+    });
+    new ResizeObserver(() => {
+      const a = run("a");
+      const b = run("b");
+      if (scene && a && b) renderError(scene, { a, b }, round, (r) => setRound(r, false, true));
+    }).observe(errorRoot);
+
+    for (const c of [sceneSel, sel.a, sel.b, slider, auto]) c.disabled = false;
+    await loadScene(sceneSel.value, Number.isFinite(wantRound) ? wantRound : 0);
+  }
+
+  void main();
+</script>
+
+<style>
+  .xp__stage {
+    margin-top: var(--space-6);
+  }
+
+  .xp__stage > * + * {
+    margin-top: var(--space-5);
+  }
+
+  .xp__controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-3) var(--space-5);
+  }
+
+  .xp__field {
+    flex: 1 1 14rem;
+    min-width: 0;
+  }
+
+  .xp__field label {
+    display: block;
+    font-weight: 600;
+    font-size: 0.95rem;
+    margin-bottom: var(--space-2);
+  }
+
+  .xp__field select {
+    width: 100%;
+    min-height: 2.5rem;
+    padding: 0.3rem 0.6rem;
+    font: inherit;
+    font-size: 0.95rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+
+  .xp__rounds {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .xp__round-scrub {
+    flex: 1 1 12rem;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 10rem;
+    font-weight: 600;
+    font-size: 0.95rem;
+  }
+
+  .xp__round-scrub input {
+    width: 100%;
+    margin: 0;
+    min-height: 1.75rem;
+    accent-color: var(--text);
+  }
+
+  .xp__pair {
+    display: grid;
+    gap: var(--space-6);
+  }
+
+  @media (min-width: 56rem) {
+    .xp__pair {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+
+  .xp__col {
+    min-width: 0;
+  }
+
+  .xp__col > * + * {
+    margin-top: var(--space-3);
+  }
+
+  .xp__desc {
+    font-size: 0.9rem;
+    min-height: 2.8em;
+  }
+
+  .xp__push {
+    font-size: 0.95rem;
+    min-height: 3em;
+  }
+
+  .xp__legend {
+    font-size: 0.85rem;
+    line-height: 2;
+  }
+
+  .xp__chart {
+    margin: var(--space-6) 0 0;
+    padding: var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .xp__chart figcaption h3 {
+    font-size: 1.05rem;
+  }
+
+  .xp__chart figcaption p {
+    margin-top: var(--space-2);
+    font-size: 0.9rem;
+  }
+
+  .xp__chart-body {
+    margin-top: var(--space-3);
+  }
+
+  .xp__status {
+    color: var(--error);
+  }
+
+  .xp__table-wrap {
+    overflow-x: auto;
+  }
+
+  .xp__table th[scope="col"] {
+    font-size: 0.85rem;
+    vertical-align: bottom;
+  }
+
+  .xp__table-note,
+  .xp__provenance {
+    font-size: 0.85rem;
+  }
+
+  .xp__provenance code {
+    overflow-wrap: anywhere;
+  }
+</style>
+
+<style is:global>
+  /* Strategy line colours (validated categorical slots, as on Truth vs Curio) plus line styles. */
+  .xp {
+    --xp-a: #2a78d6;
+    --xp-b: #eb6834;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .xp {
+      --xp-a: #3987e5;
+      --xp-b: #d95926;
+    }
+  }
+
+  .xp-key {
+    display: inline-block;
+    vertical-align: middle;
+    margin: 0 0.3rem 0 0.9rem;
+  }
+
+  .xp-key:first-child {
+    margin-left: 0;
+  }
+
+  .xp-key--band {
+    width: 1.4rem;
+    height: 0.8rem;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+  }
+
+  .xp-key--member {
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--text);
+  }
+
+  .xp-key--spread {
+    width: 1.4rem;
+    height: 0.4rem;
+    background: var(--muted);
+    opacity: 0.6;
+  }
+
+  .xp-key--mean {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-radius: 50%;
+    background: var(--muted);
+    border: 1.5px solid var(--text);
+  }
+
+  .xp-key--truth {
+    width: 3px;
+    height: 1rem;
+    background: var(--text);
+  }
+
+  .xp-mass {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .xp-mass__row {
+    padding: var(--space-2) var(--space-2) var(--space-1);
+    border-radius: var(--radius);
+  }
+
+  .xp-mass__row--now {
+    background: var(--surface-2);
+  }
+
+  .xp-mass__head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 var(--space-3);
+    font-size: 0.85rem;
+  }
+
+  .xp-mass__name {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-weight: 600;
+  }
+
+  .xp-mass__swatch {
+    width: 0.8rem;
+    height: 0.8rem;
+    border: 1.5px solid #1c1917;
+  }
+
+  .xp-mass__swatch--circle {
+    border-radius: 50%;
+  }
+
+  .xp-mass__nums {
+    color: var(--muted);
+    font-size: 0.8rem;
+  }
+
+  .xp-mass__strip,
+  .xp-mass__axis {
+    position: relative;
+    margin-inline: 1rem;
+  }
+
+  .xp-mass__strip {
+    height: 1.4rem;
+    margin-top: var(--space-1);
+  }
+
+  .xp-mass__strip > span {
+    position: absolute;
+    top: 50%;
+  }
+
+  .xp-mass__band {
+    height: 100%;
+    top: 0 !important;
+    background: var(--surface-2);
+    border-inline: 1px solid var(--border);
+  }
+
+  .xp-mass__row--now .xp-mass__band {
+    background: var(--bg);
+  }
+
+  .xp-mass__spread {
+    height: 0.45rem;
+    transform: translateY(-50%);
+    opacity: 0.55;
+    border-radius: 2px;
+  }
+
+  .xp-mass__member {
+    width: 0.5rem;
+    height: 0.5rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--text);
+    background: transparent;
+    transform: translate(-50%, -50%);
+  }
+
+  .xp-mass__mean {
+    width: 0.8rem;
+    height: 0.8rem;
+    border-radius: 50%;
+    border: 1.5px solid var(--text);
+    transform: translate(-50%, -50%);
+  }
+
+  .xp-mass__truth {
+    width: 3px;
+    height: 1.3rem;
+    background: var(--text);
+    transform: translate(-50%, -50%);
+  }
+
+  .xp-mass__axis {
+    height: 1.3rem;
+    border-top: 1px solid var(--border-strong);
+    margin-top: var(--space-1);
+  }
+
+  .xp-mass__tick {
+    position: absolute;
+    top: 0.1rem;
+    transform: translateX(-50%);
+    font-size: 0.75rem;
+    color: var(--muted);
+  }
+
+  .xp-mass__unit {
+    font-size: 0.8rem;
+    text-align: center;
+    margin-top: var(--space-1);
+  }
+
+  .xp-err {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+
+  .xp-err__grid {
+    stroke: var(--border);
+    stroke-width: 1;
+  }
+
+  .xp-err__label {
+    fill: var(--muted);
+    font-size: 12px;
+    font-family: var(--font-sans);
+  }
+
+  .xp-err__cursor {
+    stroke: var(--text);
+    stroke-width: 1.5;
+  }
+
+  .xp-err__line {
+    fill: none;
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+  }
+
+  .xp-err__line--a,
+  .xp-err__dot--a {
+    stroke: var(--xp-a);
+  }
+
+  .xp-err__line--b,
+  .xp-err__dot--b {
+    stroke: var(--xp-b);
+  }
+
+  .xp-err__line--b {
+    stroke-dasharray: 7 4;
+  }
+
+  .xp-err__dot--a {
+    fill: var(--xp-a);
+  }
+
+  .xp-err__dot--b {
+    fill: var(--surface);
+    stroke-width: 2;
+  }
+
+  .xp-err__hit {
+    fill: transparent;
+    cursor: pointer;
+  }
+
+  .xp-err-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-5);
+    list-style: none;
+    margin: 0 0 var(--space-2);
+    padding: 0;
+    font-size: 0.9rem;
+  }
+
+  .xp-err-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .xp-err-legend__swatch {
+    width: 1.75rem;
+    height: 0;
+    border-top: 2.5px solid var(--xp-a);
+  }
+
+  .xp-err-legend__swatch--b {
+    border-top: 2.5px dashed var(--xp-b);
+  }
+</style>

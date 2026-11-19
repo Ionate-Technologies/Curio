@@ -174,6 +174,31 @@ def test_active_section_pairs_against_heuristic_from_rows(
     assert out["logmass_diagnostic_random"][0]["std_pushed"] is None
 
 
+def test_stacked_pairs_needs_contact_rest_and_overlap(export: ModuleType) -> None:
+    frame = np.zeros((6, 8))
+    mask = np.zeros(6, dtype=bool)
+    mask[:2] = True
+    frame[:2, 7] = 20.0  # two circles (shape 0) of radius 20
+    frame[0, :2] = (400.0, 20.0)
+    frame[1, :2] = (405.0, 60.0)  # resting on object 0
+    assert export.stacked_pairs(frame, mask) == 1
+    moving = frame.copy()
+    moving[1, 2] = 50.0
+    assert export.stacked_pairs(moving, mask) == 0
+    apart = frame.copy()
+    apart[1, :2] = (460.0, 20.0)  # side by side on the floor
+    assert export.stacked_pairs(apart, mask) == 0
+
+
+def test_has_feature(export: ModuleType) -> None:
+    base = export.SceneStats(3, 0, 10, export.MANY_COLLISIONS, 0, 0)
+    assert export.has_feature(base, "collisions")
+    assert not export.has_feature(base, "stacked")
+    assert export.has_feature(export.SceneStats(3, 0, 10, 1, 0, 1), "stacked")
+    with pytest.raises(ValueError):
+        export.has_feature(base, "nope")
+
+
 def test_write_json_refuses_nan(export: ModuleType, tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         export.write_json(tmp_path / "x.json", {"a": float("nan")})

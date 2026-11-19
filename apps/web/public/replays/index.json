@@ -10,7 +10,20 @@
    "n_ramps": 2,
    "pushed_object": 1,
    "contact_onsets": 8,
-   "object_collisions": 3
+   "object_collisions": 3,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "train-27",
+   "seed": 27,
+   "preset": "train",
+   "file": "replays/train-27.json",
+   "n_objects": 2,
+   "n_ramps": 2,
+   "pushed_object": 1,
+   "contact_onsets": 12,
+   "object_collisions": 4,
+   "stacked_pairs": 0
   },
   {
    "id": "train-60",
@@ -21,7 +34,8 @@
    "n_ramps": 0,
    "pushed_object": 1,
    "contact_onsets": 7,
-   "object_collisions": 1
+   "object_collisions": 1,
+   "stacked_pairs": 0
   },
   {
    "id": "train-1",
@@ -32,7 +46,8 @@
    "n_ramps": 1,
    "pushed_object": 2,
    "contact_onsets": 9,
-   "object_collisions": 2
+   "object_collisions": 2,
+   "stacked_pairs": 0
   },
   {
    "id": "train-12",
@@ -43,7 +58,8 @@
    "n_ramps": 0,
    "pushed_object": 2,
    "contact_onsets": 18,
-   "object_collisions": 3
+   "object_collisions": 3,
+   "stacked_pairs": 0
   },
   {
    "id": "train-19",
@@ -54,7 +70,8 @@
    "n_ramps": 1,
    "pushed_object": 1,
    "contact_onsets": 10,
-   "object_collisions": 1
+   "object_collisions": 1,
+   "stacked_pairs": 0
   },
   {
    "id": "train-3",
@@ -65,7 +82,8 @@
    "n_ramps": 0,
    "pushed_object": 2,
    "contact_onsets": 16,
-   "object_collisions": 2
+   "object_collisions": 2,
+   "stacked_pairs": 0
   },
   {
    "id": "train-4",
@@ -76,7 +94,8 @@
    "n_ramps": 2,
    "pushed_object": 3,
    "contact_onsets": 19,
-   "object_collisions": 3
+   "object_collisions": 3,
+   "stacked_pairs": 0
   },
   {
    "id": "train-7",
@@ -87,7 +106,44 @@
    "n_ramps": 1,
    "pushed_object": 2,
    "contact_onsets": 20,
-   "object_collisions": 3
+   "object_collisions": 3,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "train-20",
+   "seed": 20,
+   "preset": "train",
+   "file": "replays/train-20.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 2,
+   "contact_onsets": 19,
+   "object_collisions": 5,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "train-59",
+   "seed": 59,
+   "preset": "train",
+   "file": "replays/train-59.json",
+   "n_objects": 4,
+   "n_ramps": 1,
+   "pushed_object": 3,
+   "contact_onsets": 12,
+   "object_collisions": 1,
+   "stacked_pairs": 1
+  },
+  {
+   "id": "train-78",
+   "seed": 78,
+   "preset": "train",
+   "file": "replays/train-78.json",
+   "n_objects": 4,
+   "n_ramps": 1,
+   "pushed_object": 0,
+   "contact_onsets": 11,
+   "object_collisions": 5,
+   "stacked_pairs": 1
   },
   {
    "id": "ood-elasticity-0",
@@ -98,7 +154,32 @@
    "n_ramps": 1,
    "pushed_object": 2,
    "contact_onsets": 11,
-   "object_collisions": 1
+   "object_collisions": 1,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-elasticity-2",
+   "seed": 2,
+   "preset": "ood_elasticity",
+   "file": "replays/ood-elasticity-2.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 3,
+   "contact_onsets": 9,
+   "object_collisions": 1,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-elasticity-3",
+   "seed": 3,
+   "preset": "ood_elasticity",
+   "file": "replays/ood-elasticity-3.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 2,
+   "contact_onsets": 18,
+   "object_collisions": 5,
+   "stacked_pairs": 0
   },
   {
    "id": "ood-friction-1",
@@ -109,7 +190,32 @@
    "n_ramps": 1,
    "pushed_object": 2,
    "contact_onsets": 10,
-   "object_collisions": 3
+   "object_collisions": 3,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-friction-2",
+   "seed": 2,
+   "preset": "ood_friction",
+   "file": "replays/ood-friction-2.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 3,
+   "contact_onsets": 11,
+   "object_collisions": 1,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-friction-3",
+   "seed": 3,
+   "preset": "ood_friction",
+   "file": "replays/ood-friction-3.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 2,
+   "contact_onsets": 21,
+   "object_collisions": 8,
+   "stacked_pairs": 0
   },
   {
    "id": "ood-mass-1",
@@ -120,7 +226,44 @@
    "n_ramps": 1,
    "pushed_object": 2,
    "contact_onsets": 9,
-   "object_collisions": 2
+   "object_collisions": 2,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-mass-3",
+   "seed": 3,
+   "preset": "ood_mass",
+   "file": "replays/ood-mass-3.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 2,
+   "contact_onsets": 17,
+   "object_collisions": 2,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-mass-4",
+   "seed": 4,
+   "preset": "ood_mass",
+   "file": "replays/ood-mass-4.json",
+   "n_objects": 4,
+   "n_ramps": 2,
+   "pushed_object": 3,
+   "contact_onsets": 23,
+   "object_collisions": 8,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-objects-1",
+   "seed": 1,
+   "preset": "ood_objects",
+   "file": "replays/ood-objects-1.json",
+   "n_objects": 5,
+   "n_ramps": 1,
+   "pushed_object": 4,
+   "contact_onsets": 22,
+   "object_collisions": 3,
+   "stacked_pairs": 0
   },
   {
    "id": "ood-objects-0",
@@ -131,11 +274,24 @@
    "n_ramps": 1,
    "pushed_object": 3,
    "contact_onsets": 27,
-   "object_collisions": 3
+   "object_collisions": 3,
+   "stacked_pairs": 0
+  },
+  {
+   "id": "ood-objects-2",
+   "seed": 2,
+   "preset": "ood_objects",
+   "file": "replays/ood-objects-2.json",
+   "n_objects": 6,
+   "n_ramps": 0,
+   "pushed_object": 5,
+   "contact_onsets": 24,
+   "object_collisions": 7,
+   "stacked_pairs": 0
   }
  ],
  "selection": {
-  "rule": "scan seeds upward from 0 per preset; keep a scene if it has at least 5 contact onsets and at least 1 object-object collision, filling a train quota by object count and ramp; one scene per OOD preset",
+  "rule": "scan seeds upward from 0 per preset; keep a scene if it has at least 5 contact onsets and at least 1 object-object collision, filling a train quota by object count and ramp, then extra train scenes with at least 4 object-object collisions or an object resting on another at the end; 3 scenes per OOD preset",
   "train_quota": [
    {
     "n_objects": 2,
@@ -165,6 +321,16 @@
    {
     "n_objects": 4,
     "has_ramp": true,
+    "count": 2
+   }
+  ],
+  "train_extra": [
+   {
+    "feature": "collisions",
+    "count": 2
+   },
+   {
+    "feature": "stacked",
     "count": 2
    }
   ],

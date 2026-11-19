@@ -96,6 +96,8 @@ export interface ReplayIndexEntry {
   pushed_object?: number;
   contact_onsets?: number;
   object_collisions?: number;
+  /** Pairs that end the experiment at rest, one object on top of the other. */
+  stacked_pairs?: number;
 }
 
 export interface ReplayIndexV1 {

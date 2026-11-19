@@ -1,0 +1,291 @@
+---
+/**
+ * Gallery: every recorded scene in public/replays/index.json as a small player card, with a
+ * filter by preset. Cards are rendered at build time from the index; each card fetches its replay
+ * only when it scrolls near the viewport, and a player plays only while on screen (player.ts).
+ */
+import Base from "../layouts/Base.astro";
+import ReplayPlayer from "../components/ReplayPlayer.astro";
+import { parseReplayIndex, type ReplayIndexEntry } from "../lib/replay";
+import { readPublicJson } from "../lib/publicData";
+import { href } from "../lib/site";
+
+const index = parseReplayIndex(readPublicJson("replays/index.json"));
+const entries = index.replays;
+
+const PRESET_LABEL: Record<string, string> = {
+  train: "Training",
+  ood_mass: "Heavier",
+  ood_friction: "Higher friction",
+  ood_elasticity: "Bouncier",
+  ood_objects: "More objects",
+};
+const PRESET_TEXT: Record<string, string> = {
+  train: "Training distribution (this exact scene was not in the training or validation data).",
+  ood_mass: "Out of distribution: objects heavier than any in training.",
+  ood_friction: "Out of distribution: friction higher than any in training.",
+  ood_elasticity: "Out of distribution: objects bouncier than any in training.",
+  ood_objects: "Out of distribution: more objects than any training scene.",
+};
+const presets = [...new Set(entries.map((e) => e.preset))];
+const count = (p: string): number => entries.filter((e) => e.preset === p).length;
+const label = (p: string): string => PRESET_LABEL[p] ?? p;
+
+function plural(n: number, word: string): string {
+  return `${n} ${word}${n === 1 ? "" : "s"}`;
+}
+
+function facts(e: ReplayIndexEntry): string {
+  const parts = [plural(e.n_objects, "object")];
+  if (e.n_ramps !== undefined) parts.push(e.n_ramps === 0 ? "no ramp" : plural(e.n_ramps, "ramp"));
+  if (e.object_collisions !== undefined) parts.push(plural(e.object_collisions, "object-object collision"));
+  return parts.join(", ");
+}
+---
+
+<Base
+  title="Gallery"
+  description="Every recorded scene on the site: objects in a closed box after one push, from the training distribution and from the out-of-distribution test sets."
+>
+  <div class="container gal">
+    <header class="prose">
+      <h1>Gallery</h1>
+      <p class="lead">
+        Every recorded scene on this site. Each is one experiment: one object gets one push, and the
+        simulator records what follows. The red arrow on the first frame is the push.
+      </p>
+      <p class="muted">
+        Scenes were chosen by a fixed rule (enough contacts and at least one collision between
+        objects), not by hand. Players start when they scroll into view; the play button starts
+        them again.
+      </p>
+    </header>
+
+    <fieldset class="gal__filter" id="gal-filter">
+      <legend>Show</legend>
+      <label class="gal__chip">
+        <input type="radio" name="gal-preset" value="all" checked disabled />
+        <span>All <span class="num">({entries.length})</span></span>
+      </label>
+      {
+        presets.map((p) => (
+          <label class="gal__chip">
+            <input type="radio" name="gal-preset" value={p} disabled />
+            <span>
+              {label(p)} <span class="num">({count(p)})</span>
+            </span>
+          </label>
+        ))
+      }
+    </fieldset>
+    <p class="gal__shown muted" id="gal-shown" aria-live="polite"></p>
+
+    <ul class="gal__grid" id="gal-grid">
+      {
+        entries.map((e) => (
+          <li class="gal__card" data-preset={e.preset} data-file={e.file} data-player={`gal-${e.id}`}>
+            <ReplayPlayer
+              id={`gal-${e.id}`}
+              autoplay={false}
+              loop
+              label={`Recorded scene ${e.id}: ${facts(e)}`}
+            />
+            <div class="gal__text">
+              <p class="gal__title">
+                <span class="gal__tag" data-tag={e.preset}>{label(e.preset)}</span> seed {e.seed}
+              </p>
+              <p class="gal__facts">
+                {facts(e)}
+                {e.stacked_pairs !== undefined && e.stacked_pairs > 0 && "; ends with one object resting on another"}.
+              </p>
+              <p class="gal__preset muted">{PRESET_TEXT[e.preset] ?? ""}</p>
+              <a href={`${href("/truth-vs-curio/")}?scene=${encodeURIComponent(e.id)}`}>Compare with model predictions</a>
+            </div>
+          </li>
+        ))
+      }
+    </ul>
+  </div>
+</Base>
+
+<script>
+  import { getPlayer } from "../lib/player";
+  import { loadReplay } from "../lib/replay";
+
+  const cards = Array.from(document.querySelectorAll<HTMLLIElement>("#gal-grid > li"));
+  const radios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="gal-preset"]'));
+  const shown = document.getElementById("gal-shown") as HTMLElement;
+  const started = new WeakSet<HTMLElement>();
+
+  async function start(card: HTMLLIElement): Promise<void> {
+    if (started.has(card)) return;
+    started.add(card);
+    const id = card.dataset.player ?? "";
+    const file = card.dataset.file ?? "";
+    const player = await getPlayer(id);
+    try {
+      player.setReplay(await loadReplay(file), { autoplay: true });
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      player.setMessage(`The replay could not be loaded. ${message}`, "error");
+    }
+  }
+
+  const observer = new IntersectionObserver(
+    (items) => {
+      for (const item of items) {
+        if (!item.isIntersecting) continue;
+        observer.unobserve(item.target);
+        void start(item.target as HTMLLIElement);
+      }
+    },
+    { rootMargin: "150px 0px" },
+  );
+  for (const card of cards) observer.observe(card);
+
+  function apply(preset: string): void {
+    let n = 0;
+    for (const card of cards) {
+      const show = preset === "all" || card.dataset.preset === preset;
+      card.hidden = !show;
+      if (show) n++;
+    }
+    const label = radios.find((r) => r.value === preset)?.parentElement?.textContent?.replace(/\s*\(\d+\)\s*$/, "").trim();
+    shown.textContent = preset === "all" ? `Showing all ${n} scenes.` : `Showing ${n} scenes: ${label ?? preset}.`;
+  }
+
+  const want = new URLSearchParams(location.search).get("preset") ?? "all";
+  const initial = radios.find((r) => r.value === want) ?? radios[0];
+  for (const r of radios) {
+    r.disabled = false;
+    r.checked = r === initial;
+    r.addEventListener("change", () => {
+      if (!r.checked) return;
+      apply(r.value);
+      try {
+        const url = new URL(location.href);
+        if (r.value === "all") url.searchParams.delete("preset");
+        else url.searchParams.set("preset", r.value);
+        history.replaceState(null, "", url);
+      } catch {
+        // Not essential.
+      }
+    });
+  }
+  apply(initial?.value ?? "all");
+</script>
+
+<style>
+  .gal__filter {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .gal__filter legend {
+    float: left;
+    width: 100%;
+    margin-bottom: var(--space-2);
+    padding: 0;
+    font-weight: 600;
+    font-size: 0.95rem;
+  }
+
+  .gal__chip {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .gal__chip input {
+    position: absolute;
+    opacity: 0;
+    inset: 0;
+    margin: 0;
+    cursor: pointer;
+  }
+
+  .gal__chip > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.85rem;
+    font-size: 0.95rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+  }
+
+  .gal__chip input:checked + span {
+    background: var(--text);
+    border-color: var(--text);
+    color: var(--bg);
+    font-weight: 600;
+  }
+
+  .gal__chip input:focus-visible + span {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .gal__chip input:disabled + span {
+    opacity: 0.7;
+  }
+
+  .gal__shown {
+    margin-top: var(--space-3);
+    font-size: 0.9rem;
+    min-height: 1.5em;
+  }
+
+  .gal__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr));
+    gap: var(--space-5);
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .gal__card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    min-width: 0;
+  }
+
+  .gal__card[hidden] {
+    display: none;
+  }
+
+  .gal__text {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    font-size: 0.9rem;
+  }
+
+  .gal__title {
+    font-weight: 650;
+    font-size: 1rem;
+  }
+
+  .gal__tag {
+    display: inline-block;
+    margin-right: 0.35em;
+    padding: 0 0.45em;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border: 1px solid var(--border-strong);
+    border-radius: 4px;
+    color: var(--muted);
+  }
+
+  .gal__preset {
+    font-size: 0.85rem;
+  }
+</style>

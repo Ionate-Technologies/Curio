@@ -214,8 +214,12 @@ function drawStatics(ctx: CanvasRenderingContext2D, view: View, statics: StaticS
   }
 }
 
-/** Impulse arrow from the pushed object's centre; its length grows with the impulse magnitude. */
-function drawArrow(ctx: CanvasRenderingContext2D, view: View, scene: Scene): void {
+/**
+ * Impulse arrow from the pushed object's frame-0 centre; its length grows with the impulse
+ * magnitude. Exported so a page can keep the push visible after frame 0 (e.g. faded, from a
+ * player's onFrame callback, which runs inside save/restore).
+ */
+export function drawArrow(ctx: CanvasRenderingContext2D, view: View, scene: Scene): void {
   const action = scene.action;
   if (!action) return;
   const k = scene.objects.findIndex((o) => o.id === action.object_id);
@@ -300,5 +304,31 @@ export function drawFrame(
   });
 
   if (showAction && t === 0) drawArrow(ctx, view, scene);
+  ctx.restore();
+}
+
+/**
+ * Draw one object of another trajectory as a dashed ghost: its path up to frame t and its
+ * outline at frame t (frozen at the last frame if `frames` is shorter). `index` is the object's
+ * position in `frames[t]`. Used by the What-if page to overlay the changed object of the other
+ * world; call it after drawFrame, e.g. from a player's onFrame callback.
+ */
+export function drawObjectGhost(
+  ctx: CanvasRenderingContext2D,
+  view: View,
+  obj: SceneObject,
+  frames: Frames,
+  index: number,
+  t: number,
+  options: { colour?: string; dash?: number[] } = {},
+): void {
+  const tk = Math.min(t, frames.length - 1);
+  const pose = frames[tk]?.[index];
+  if (!pose) return;
+  const colour = options.colour ?? OUTLINE_COLOUR;
+  ctx.save();
+  ctx.setLineDash(options.dash ?? [6, 4]);
+  drawPath(ctx, view, frames, index, tk, colour);
+  drawShape(ctx, view, obj, pose[0], pose[1], pose[2], null, colour);
   ctx.restore();
 }

@@ -34,6 +34,7 @@ these files):
 uv run python scripts/export_site_data.py                  # replays, predictions, guess items, results.json
 uv run python scripts/export_site_data.py --only results   # just src/data/results.json
 uv run python scripts/export_site_data.py --active-learned results/active_learned/run2
+uv run python scripts/export_site_experiments.py   # public/experiments/: recorded active-loop runs (~7 min, 4 CPU workers)
 uv run python scripts/export_web_env.py    # public/py/: curio modules + manifest for live physics
 uv run python scripts/gen_palette.py       # src/lib/palette.ts from curio/env/viewer.py
 ```
