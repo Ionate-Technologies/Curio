@@ -424,17 +424,32 @@ meant to be a small, clean, reproducible comparison of experiment-selection stra
 model doing the inferring is learned, with a strong engine-based baseline and an explicit check
 that the learned latent encodes the real properties.
 
-Closest work (check each reference before citing it):
+Closest work (each checked against its arXiv page):
 
-- Battaglia et al., *Interaction Networks for Learning about Objects, Relations and Physics*, 2016.
-- Sanchez-Gonzalez et al., *Learning to Simulate Complex Physics with Graph Networks* (GNS), 2020.
-- Kipf, van der Pol, Welling, *Contrastive Learning of Structured World Models* (C-SWM), 2020.
-- Bakhtin et al., *PHYRE: A New Benchmark for Physical Reasoning*, 2019.
-- Pathak et al., *Curiosity-driven Exploration by Self-supervised Prediction*, 2017; Pathak,
-  Gandhi, Gupta, *Self-Supervised Exploration via Disagreement*, 2019; Sekar et al.,
-  *Planning to Explore via Self-Supervised World Models* (Plan2Explore), 2020.
+- Battaglia et al., *Interaction Networks for Learning about Objects, Relations and Physics*,
+  NIPS 2016 ([arXiv:1612.00222](https://arxiv.org/abs/1612.00222)). A network that learns to
+  predict how objects move by reasoning about the objects and the relations between them.
+- Sanchez-Gonzalez et al., *Learning to Simulate Complex Physics with Graph Networks*, ICML 2020
+  ([arXiv:2002.09405](https://arxiv.org/abs/2002.09405)). A learned particle simulator for
+  fluids, rigid solids and deformable materials.
+- Kipf, van der Pol, Welling, *Contrastive Learning of Structured World Models*, ICLR 2020
+  ([arXiv:1911.12247](https://arxiv.org/abs/1911.12247)). Learns object-based world models from
+  images with a contrastive loss instead of reconstructing pixels.
+- Bakhtin et al., *PHYRE: A New Benchmark for Physical Reasoning*, NeurIPS 2019
+  ([arXiv:1908.05656](https://arxiv.org/abs/1908.05656)). A benchmark of 2D physics puzzles for
+  testing physical reasoning.
+- Pathak et al., *Curiosity-driven Exploration by Self-supervised Prediction*, ICML 2017
+  ([arXiv:1705.05363](https://arxiv.org/abs/1705.05363)). Uses the error of a learned prediction
+  model as a curiosity reward for exploration.
+- Pathak, Gandhi, Gupta, *Self-Supervised Exploration via Disagreement*, ICML 2019
+  ([arXiv:1906.04161](https://arxiv.org/abs/1906.04161)). Uses disagreement among an ensemble of
+  prediction models as the exploration reward.
+- Sekar et al., *Planning to Explore via Self-Supervised World Models*, ICML 2020
+  ([arXiv:2005.05960](https://arxiv.org/abs/2005.05960)). Learns a world model without task
+  rewards and plans toward states where an ensemble of models disagrees.
 - Lakshminarayanan, Pritzel, Blundell, *Simple and Scalable Predictive Uncertainty Estimation
-  using Deep Ensembles*, 2017.
+  using Deep Ensembles*, NIPS 2017 ([arXiv:1612.01474](https://arxiv.org/abs/1612.01474)). Trains
+  several networks independently and uses their spread as an estimate of uncertainty.
 
 ## Determinism
 

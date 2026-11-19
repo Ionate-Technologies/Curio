@@ -769,16 +769,45 @@ const MILESTONES = [
       <details class="hiw-refs">
         <summary>Related work</summary>
         <ul>
-          <li>Battaglia et al., <em>Interaction Networks for Learning about Objects, Relations and Physics</em>, 2016.</li>
-          <li>Sanchez-Gonzalez et al., <em>Learning to Simulate Complex Physics with Graph Networks</em>, 2020.</li>
-          <li>Kipf, van der Pol, Welling, <em>Contrastive Learning of Structured World Models</em>, 2020.</li>
-          <li>Bakhtin et al., <em>PHYRE: A New Benchmark for Physical Reasoning</em>, 2019.</li>
-          <li>Pathak et al., <em>Curiosity-driven Exploration by Self-supervised Prediction</em>, 2017.</li>
-          <li>Pathak, Gandhi, Gupta, <em>Self-Supervised Exploration via Disagreement</em>, 2019.</li>
-          <li>Sekar et al., <em>Planning to Explore via Self-Supervised World Models</em>, 2020.</li>
+          <li>
+            Battaglia et al., <em>Interaction Networks for Learning about Objects, Relations and Physics</em>,
+            NIPS 2016 (<a href="https://arxiv.org/abs/1612.00222">arXiv:1612.00222</a>). A network that learns
+            to predict how objects move by reasoning about the objects and the relations between them.
+          </li>
+          <li>
+            Sanchez-Gonzalez et al., <em>Learning to Simulate Complex Physics with Graph Networks</em>, ICML 2020
+            (<a href="https://arxiv.org/abs/2002.09405">arXiv:2002.09405</a>). A learned particle simulator for
+            fluids, rigid solids and deformable materials.
+          </li>
+          <li>
+            Kipf, van der Pol, Welling, <em>Contrastive Learning of Structured World Models</em>, ICLR 2020
+            (<a href="https://arxiv.org/abs/1911.12247">arXiv:1911.12247</a>). Learns object-based world models
+            from images with a contrastive loss instead of reconstructing pixels.
+          </li>
+          <li>
+            Bakhtin et al., <em>PHYRE: A New Benchmark for Physical Reasoning</em>, NeurIPS 2019
+            (<a href="https://arxiv.org/abs/1908.05656">arXiv:1908.05656</a>). A benchmark of 2D physics puzzles
+            for testing physical reasoning.
+          </li>
+          <li>
+            Pathak et al., <em>Curiosity-driven Exploration by Self-supervised Prediction</em>, ICML 2017
+            (<a href="https://arxiv.org/abs/1705.05363">arXiv:1705.05363</a>). Uses the error of a learned
+            prediction model as a curiosity reward for exploration.
+          </li>
+          <li>
+            Pathak, Gandhi, Gupta, <em>Self-Supervised Exploration via Disagreement</em>, ICML 2019
+            (<a href="https://arxiv.org/abs/1906.04161">arXiv:1906.04161</a>). Uses disagreement among an
+            ensemble of prediction models as the exploration reward.
+          </li>
+          <li>
+            Sekar et al., <em>Planning to Explore via Self-Supervised World Models</em>, ICML 2020
+            (<a href="https://arxiv.org/abs/2005.05960">arXiv:2005.05960</a>). Learns a world model without
+            task rewards and plans toward states where an ensemble of models disagrees.
+          </li>
           <li>
             Lakshminarayanan, Pritzel, Blundell, <em>Simple and Scalable Predictive Uncertainty Estimation using
-            Deep Ensembles</em>, 2017.
+            Deep Ensembles</em>, NIPS 2017 (<a href="https://arxiv.org/abs/1612.01474">arXiv:1612.01474</a>).
+            Trains several networks independently and uses their spread as an estimate of uncertainty.
           </li>
         </ul>
       </details>
@@ -1176,6 +1205,14 @@ const MILESTONES = [
 
   .hiw-refs ul {
     margin-top: var(--space-2);
+  }
+
+  .hiw-refs li + li {
+    margin-top: var(--space-2);
+  }
+
+  .hiw-refs a {
+    overflow-wrap: anywhere;
   }
 
   .hiw-table-wrap {
