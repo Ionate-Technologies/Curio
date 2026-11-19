@@ -81,8 +81,8 @@ import { href, REPO_URL } from "../lib/site";
           </label>
           <form id="pg-scene-form" class="pg-form" aria-label="Any scene">
             <p class="muted pg-small">
-              Or any scene from the environment, simulated in this browser (this starts live physics
-              if it is not running). A <Term id="preset">preset</Term> is a family of scenes: the
+              Or any scene from the environment, simulated in this browser (this uses live physics,
+              which loads when the page opens). A <Term id="preset">preset</Term> is a family of scenes: the
               training kind, or one with a single property moved outside the training range. The
               <Term id="seed">seed</Term> picks one scene from it; the same seed always gives the same
               scene.
@@ -117,7 +117,7 @@ import { href, REPO_URL } from "../lib/site";
           <p class="muted">
             Your own pushes, and scenes other than the recorded ones, are simulated in this browser, in
             the background so the page stays responsive. That needs Python, numpy and the pymunk physics
-            engine, several megabytes in total, which load only when you ask for them.
+            engine, several megabytes in total, which start loading when this page opens (or when you press the button, if your browser asks sites to save data).
           </p>
           <button type="button" class="button" id="pg-start">Start live physics</button>
           <ol class="pg-steps" id="pg-steps" aria-label="Loading steps"></ol>
@@ -791,6 +791,10 @@ import { href, REPO_URL } from "../lib/site";
           syncAimControls();
         }
         renderStatus(physicsStatus());
+        // Live physics starts by itself so a visitor can push straight away. The one exception is a
+        // browser that asks for reduced data use: there the several-megabyte download stays opt-in.
+        const saveData = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData === true;
+        if (!saveData && physicsStatus().state === "idle") void startPhysics();
       })
       .catch((e: unknown) => {
         const message = e instanceof Error ? e.message : String(e);

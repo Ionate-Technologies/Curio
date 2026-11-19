@@ -162,7 +162,6 @@ test(
     await page.locator("#pg-recorded").selectOption(entryId);
     await expect(page.locator("#pg-now")).toContainText("seed 3");
 
-    await page.locator("#pg-start").click();
     const status = page.locator("#pg-status");
     await expect(status).toContainText(/Ready|could not start/, { timeout: 240_000 });
     await expect(status).toContainText("pymunk 7.3.1");
@@ -414,7 +413,6 @@ test("Playground shows a clear message when the Python runtime cannot load", asy
   await page.route(/cdn\.jsdelivr\.net/, (route) => route.abort());
   await page.goto("/playground/");
   await expect(page.locator("[data-player-counter]").first()).not.toHaveText("-- / --", { timeout: 15_000 });
-  await page.locator("#pg-start").click();
   await expect(page.locator("#pg-status")).toContainText("could not start", { timeout: 30_000 });
   await expect(page.locator("#pg-start")).toHaveText("Try again");
   await expect(page.locator("#pg-now")).toContainText("Recorded scene");
@@ -496,7 +494,6 @@ test(
     await page.goto("/playground/");
     await expect(page.locator("[data-player-counter]").first()).not.toHaveText("-- / --", { timeout: 15_000 });
     const gap = await watchMainThread(page);
-    await page.locator("#pg-start").click();
     await expect(page.locator("#pg-status")).toContainText(/Ready|could not start/, { timeout: 240_000 });
     await expect(page.locator("#pg-status")).toContainText("pymunk 7.3.1");
 
