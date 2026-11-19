@@ -3,7 +3,8 @@ import { defineConfig, devices } from "@playwright/test";
 // Smoke tests run against the built site served by `astro preview` (run `pnpm build` first).
 // The Playground live-physics test is tagged @network (it downloads Pyodide and pymunk);
 // skip it offline with `pnpm test:e2e --grep-invert @network`.
-const PORT = Number(process.env.PREVIEW_PORT ?? 4329);
+// PORT (or PREVIEW_PORT) picks another port, e.g. to run next to a preview already on 4329.
+const PORT = Number(process.env.PORT ?? process.env.PREVIEW_PORT ?? 4329);
 
 export default defineConfig({
   testDir: "tests",

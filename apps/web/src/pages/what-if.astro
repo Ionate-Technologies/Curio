@@ -1,0 +1,885 @@
+---
+/**
+ * What if: one scene, one push, two worlds that differ in exactly one hidden property of one
+ * object. Both worlds are simulated live in the browser (src/lib/physics.ts: Pymunk in Pyodide in
+ * a Web Worker, with curio_web.py's property override) and play in sync; each canvas also draws
+ * the changed object of the other world as a dashed outline and path.
+ *
+ * If live physics cannot load, world A plays a recorded replay and world B says why it is empty.
+ * No numbers here are published results: the readouts are computed from the two live runs.
+ */
+import Base from "../layouts/Base.astro";
+import ReplayPlayer from "../components/ReplayPlayer.astro";
+import { href } from "../lib/site";
+---
+
+<Base
+  title="What if"
+  description="The same scene and the same push in two worlds that differ in one hidden property of one object, simulated side by side in your browser."
+>
+  <div class="container">
+    <section class="prose" aria-labelledby="wi-title">
+      <p class="eyebrow">What if</p>
+      <h1 id="wi-title">Same push, one hidden difference</h1>
+      <p class="lead">
+        The two scenes below look identical, and at the start they are: same objects, same places. In
+        world B one object has a different mass, friction or elasticity. Drag a push on either world
+        and both run it.
+      </p>
+      <p>
+        A still picture cannot show mass, friction or bounciness; they only show up when something
+        moves, collides or slides. That is why Curio learns by running experiments instead of looking.
+      </p>
+    </section>
+
+    <section class="section wi-controls" aria-labelledby="wi-change-title">
+      <h2 id="wi-change-title" class="visually-hidden">What differs in world B</h2>
+      <div class="wi-field">
+        <label for="wi-object">Object to change</label>
+        <select id="wi-object" disabled></select>
+      </div>
+      <fieldset class="wi-field wi-props" id="wi-props" disabled>
+        <legend>Hidden property</legend>
+        <label class="wi-radio"><input type="radio" name="wi-prop" value="mass" checked /><span>Mass</span></label>
+        <label class="wi-radio"><input type="radio" name="wi-prop" value="friction" /><span>Friction</span></label>
+        <label class="wi-radio"><input type="radio" name="wi-prop" value="elasticity" /><span>Elasticity</span></label>
+      </fieldset>
+      <div class="wi-field wi-value">
+        <label for="wi-value">
+          Value in world B <output class="num" id="wi-value-out" for="wi-value"></output>
+        </label>
+        <input id="wi-value" type="range" min="0" max="1" step="0.01" value="0.5" disabled />
+        <p class="muted wi-small" id="wi-compare" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <div class="wi-worlds">
+      <div class="wi-world">
+        <h2 class="wi-world__title"><span class="wi-tag">A</span> As generated</h2>
+        <ReplayPlayer id="wi-a" label="World A: the scene as generated" autoplay={false}>
+          Filled shapes: world A. Dashed: the changed object in world B.
+        </ReplayPlayer>
+      </div>
+      <div class="wi-world">
+        <h2 class="wi-world__title"><span class="wi-tag">B</span> One property changed</h2>
+        <ReplayPlayer
+          id="wi-b"
+          class="wi-follower"
+          label="World B: the same scene with one hidden property of one object changed"
+          autoplay={false}
+        >
+          Filled shapes: world B. Dashed: the changed object in world A. Plays in step with world A.
+        </ReplayPlayer>
+      </div>
+    </div>
+
+    <div class="wi-below">
+      <p class="wi-now" id="wi-now" aria-live="polite">Loading...</p>
+      <p class="wi-hint" id="wi-hint" aria-live="polite" hidden></p>
+      <p class="wi-diff" id="wi-diff" aria-live="polite" hidden></p>
+      <div class="wi-buttons">
+        <button type="button" class="button" id="wi-reset" disabled>Reset push</button>
+        <button type="button" class="button" id="wi-random" disabled>New random scene</button>
+        <label class="wi-inline">
+          <span>Preset</span>
+          <select id="wi-preset" disabled></select>
+        </label>
+      </div>
+
+      <section class="wi-box" aria-labelledby="wi-live-title">
+        <h2 id="wi-live-title">Live physics</h2>
+        <p class="muted wi-small">
+          Both worlds are simulated in this browser by Curio's own environment code on the pymunk
+          engine, in the background. Python, numpy and pymunk are several megabytes and start loading
+          when this page opens.
+        </p>
+        <ol class="wi-steps" id="wi-steps" aria-label="Loading steps"></ol>
+        <p class="wi-status" id="wi-status" role="status">Starting...</p>
+        <button type="button" class="button" id="wi-retry" hidden>Try again</button>
+      </section>
+    </div>
+
+    <section class="section prose" aria-labelledby="wi-notes-title">
+      <h2 id="wi-notes-title">Things to try</h2>
+      <ul>
+        <li>
+          Change the mass of an object and push it: the same push moves a heavier object less. Then
+          push a different object into it.
+        </li>
+        <li>
+          Change an object that is never pushed or hit: the two worlds stay the same, and nothing in
+          the motion reveals the property.
+        </li>
+        <li>Change elasticity, then push the object into a wall or the floor and watch the bounce.</li>
+      </ul>
+      <p class="note">
+        These are live illustrations computed in your browser. Results here can differ from desktop
+        runs in the last floating-point bits, and every number published on this site comes from
+        evaluation runs on a desktop machine. For pushes on scenes of your choice, use the
+        <a href={href("/playground/")}>Playground</a>.
+      </p>
+    </section>
+  </div>
+</Base>
+
+<script>
+  import { getPlayer, type PlayerApi } from "../lib/player";
+  import { IMPULSE_MAX } from "../lib/palette";
+  import { drawFrame, drawObjectGhost, slotColour, toScreen, type View, withAlpha } from "../lib/render";
+  import { loadReplay, loadReplayIndex, type ReplayV1 } from "../lib/replay";
+  import {
+    type HiddenProperty,
+    loadPhysics,
+    loadWebEnvManifest,
+    onPhysicsStatus,
+    physicsStatus,
+    physicsSteps,
+    type PhysicsStatus,
+    type PushAction,
+    type WebEnvManifest,
+  } from "../lib/physics";
+  import { type Aim, attachPushDrag, degrees, objectName } from "../lib/push";
+
+  function el<T extends HTMLElement>(id: string): T {
+    const node = document.getElementById(id);
+    if (!node) throw new Error(`what-if: #${id} is missing`);
+    return node as T;
+  }
+
+  const objectSelect = el<HTMLSelectElement>("wi-object");
+  const propsSet = el<HTMLFieldSetElement>("wi-props");
+  const valueInput = el<HTMLInputElement>("wi-value");
+  const valueOut = el<HTMLOutputElement>("wi-value-out");
+  const compareLine = el<HTMLParagraphElement>("wi-compare");
+  const nowLine = el<HTMLParagraphElement>("wi-now");
+  const hintLine = el<HTMLParagraphElement>("wi-hint");
+  const diffLine = el<HTMLParagraphElement>("wi-diff");
+  const resetBtn = el<HTMLButtonElement>("wi-reset");
+  const randomBtn = el<HTMLButtonElement>("wi-random");
+  const presetSelect = el<HTMLSelectElement>("wi-preset");
+  const stepsList = el<HTMLOListElement>("wi-steps");
+  const statusLine = el<HTMLParagraphElement>("wi-status");
+  const retryBtn = el<HTMLButtonElement>("wi-retry");
+  const radios = Array.from(document.querySelectorAll<HTMLInputElement>('input[name="wi-prop"]'));
+
+  /** Slider range and step per property (all inside curio_web.py's OVERRIDE_LIMITS). */
+  const SLIDER: Record<HiddenProperty, { min: number; max: number; step: number }> = {
+    mass: { min: 0.25, max: 5, step: 0.05 },
+    friction: { min: 0, max: 1, step: 0.01 },
+    elasticity: { min: 0, max: 0.95, step: 0.01 },
+  };
+  const SEED_MAX = 2147483647;
+  const DEFAULT_SCENE = { seed: 3, preset: "train" };
+  /** Below this gap (px) the two worlds count as the same. */
+  const SAME_PX = 0.5;
+  const BUSY_MESSAGE_MS = 250;
+
+  void (async () => {
+    const [a, b] = await Promise.all([getPlayer("wi-a"), getPlayer("wi-b")]);
+
+    // --- State ---------------------------------------------------------------------------------
+
+    let manifest: WebEnvManifest | null = null;
+    let impulseRange: [number, number] = [0, IMPULSE_MAX];
+    let scene = { ...DEFAULT_SCENE };
+    /** World A's replay (hidden properties included) and world B's, for the current push. */
+    let worldA: ReplayV1 | null = null;
+    let worldB: ReplayV1 | null = null;
+    let push: PushAction | null = null;
+    /** "pushed" follows the pushed object; a number is a fixed object index. */
+    let target: "pushed" | number = "pushed";
+    let prop: HiddenProperty = "mass";
+    let value = 1;
+    let aim: Aim | null = null;
+    let lastView: View | null = null;
+    let generation = 0;
+    let running = false;
+    let dirty: { a: boolean } | null = null;
+    let fallbackShown = false;
+    /** Draw the aimed push over frame 0 of both worlds (while dragging). */
+    let aimShown = false;
+
+    // --- Helpers -------------------------------------------------------------------------------
+
+    function setHint(text: string | null): void {
+      hintLine.hidden = text === null;
+      hintLine.textContent = text ?? "";
+    }
+
+    function clampMagnitude(m: number): number {
+      return Math.min(impulseRange[1], Math.max(impulseRange[0], m));
+    }
+
+    function targetIndex(): number {
+      if (target !== "pushed") return target;
+      return push?.object_id ?? aim?.index ?? 0;
+    }
+
+    function originalValue(): number | null {
+      const h = worldA?.hidden?.[targetIndex()];
+      return h ? h[prop] : null;
+    }
+
+    function fmt(v: number): string {
+      return v.toFixed(2);
+    }
+
+    /** Default value in world B: the end of the slider range farther from the original. */
+    function contrastValue(): number {
+      const s = SLIDER[prop];
+      const orig = originalValue();
+      if (orig === null) return s.max;
+      return orig - s.min > s.max - orig ? s.min : s.max;
+    }
+
+    function syncValueControls(): void {
+      const s = SLIDER[prop];
+      valueInput.min = String(s.min);
+      valueInput.max = String(s.max);
+      valueInput.step = String(s.step);
+      valueInput.value = String(value);
+      valueOut.value = fmt(value);
+      const k = targetIndex();
+      const obj = worldA?.objects[k];
+      const orig = originalValue();
+      const who = obj ? objectName(obj.id, obj.shape) : `Object ${k}`;
+      compareLine.textContent =
+        orig === null
+          ? ""
+          : `${who}, ${prop}: ${fmt(orig)} in world A, ${fmt(value)} in world B. Everything else is the same.`;
+    }
+
+    function resetValue(): void {
+      value = contrastValue();
+      syncValueControls();
+    }
+
+    function override() {
+      return { object_id: targetIndex(), property: prop, value };
+    }
+
+    // --- Running both worlds --------------------------------------------------------------------
+
+    /** Simulate (both worlds, or only B) and show them from frame 0; coalesces rapid requests. */
+    function rerun(opts: { a: boolean }): void {
+      if (physicsStatus().state !== "ready") return;
+      dirty = { a: (dirty?.a ?? false) || opts.a };
+      if (running) return;
+      void drain();
+    }
+
+    async function drain(): Promise<void> {
+      running = true;
+      setControlsEnabled();
+      try {
+        while (dirty) {
+          const job = dirty;
+          dirty = null;
+          await runOnce(job.a || worldA === null);
+        }
+      } finally {
+        running = false;
+        setControlsEnabled();
+      }
+    }
+
+    async function runOnce(runA: boolean): Promise<void> {
+      const gen = ++generation;
+      const physics = await loadPhysics();
+      const slow = setTimeout(() => {
+        a.setMessage("Simulating...");
+        b.setMessage("Simulating...");
+      }, BUSY_MESSAGE_MS);
+      try {
+        const t0 = performance.now();
+        if (runA) {
+          const nextA = await physics.simulate(scene.seed, scene.preset, push, { hidden: true });
+          const newScene =
+            worldA === null ||
+            worldA.meta.seed !== nextA.meta.seed ||
+            worldA.meta.preset !== nextA.meta.preset;
+          worldA = nextA;
+          // A new scene: the default value in world B depends on world A's hidden values.
+          if (newScene) {
+            target = "pushed";
+            resetValue();
+          }
+        }
+        if (!worldA) return;
+        const nextB = await physics.simulate(scene.seed, scene.preset, push, {
+          hidden: true,
+          override: override(),
+        });
+        if (gen !== generation) return;
+        worldB = nextB;
+        const ms = performance.now() - t0;
+        document.documentElement.dataset.wiLastRunMs = String(Math.round(ms));
+        clearTimeout(slow);
+        showWorlds(push !== null);
+      } catch (e) {
+        clearTimeout(slow);
+        const message = `The simulation failed. ${e instanceof Error ? e.message : String(e)}`;
+        a.setMessage(message, "error");
+        b.setMessage(message, "error");
+      }
+    }
+
+    function showWorlds(play: boolean): void {
+      if (!worldA || !worldB) return;
+      const sameObjects = objectSelect.options.length === worldA.objects.length + 1;
+      if (!sameObjects) {
+        objectSelect.replaceChildren(
+          new Option("The pushed object", "pushed"),
+          ...worldA.objects.map((o, i) => new Option(objectName(o.id, o.shape), String(i))),
+        );
+      }
+      objectSelect.value = String(target);
+      a.setReplay(worldA, { autoplay: false });
+      b.setReplay(worldB, { autoplay: false });
+      aimShown = false;
+      if (play) a.play();
+      syncValueControls();
+      describe();
+      setControlsEnabled();
+    }
+
+    function describe(): void {
+      if (!worldA || !worldB) return;
+      const pushText = push
+        ? (() => {
+            const o = worldA.objects[push.object_id];
+            const who = o ? objectName(o.id, o.shape).replace(/^Object/, "object") : `object ${push.object_id}`;
+            return `your push on ${who}, direction ${degrees(push.angle)} degrees, strength ${Math.round(push.magnitude)}`;
+          })()
+        : "no push yet";
+      nowLine.textContent = `Simulated in this browser: preset ${scene.preset}, seed ${scene.seed}, ${pushText}.`;
+      setHint(push ? null : "Drag from an object in either world to push it; both worlds run the same push.");
+
+      const k = targetIndex();
+      let maxGap = 0;
+      let maxAt = 0;
+      const n = Math.min(worldA.frames.length, worldB.frames.length);
+      for (let t = 0; t < n; t++) {
+        const p = worldA.frames[t]?.[k];
+        const q = worldB.frames[t]?.[k];
+        if (!p || !q) continue;
+        const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+        if (d > maxGap) {
+          maxGap = d;
+          maxAt = t;
+        }
+      }
+      const last = worldA.frames[n - 1]?.[k];
+      const lastB = worldB.frames[n - 1]?.[k];
+      const endGap = last && lastB ? Math.hypot(last[0] - lastB[0], last[1] - lastB[1]) : 0;
+      diffLine.hidden = !push;
+      if (!push) return;
+      if (maxGap < SAME_PX) {
+        diffLine.textContent =
+          "The two worlds stay the same: the changed object was neither pushed nor hit hard enough for its changed property to matter, so the motion reveals nothing about it.";
+      } else {
+        diffLine.textContent = `In this run the changed object ends ${Math.round(endGap)} px apart in the two worlds (largest gap ${Math.round(maxGap)} px, at frame ${maxAt}).`;
+      }
+    }
+
+    function setControlsEnabled(): void {
+      const ready = physicsStatus().state === "ready";
+      const haveWorlds = ready && worldA !== null;
+      objectSelect.disabled = !haveWorlds;
+      propsSet.disabled = !haveWorlds;
+      valueInput.disabled = !haveWorlds;
+      resetBtn.disabled = !haveWorlds || push === null;
+      randomBtn.disabled = !ready;
+      presetSelect.disabled = !ready || manifest === null;
+    }
+
+    // --- Sync and overlays -----------------------------------------------------------------------
+
+    function overlay(own: PlayerApi, other: () => ReplayV1 | null) {
+      own.onFrame(({ frame, ctx, view }) => {
+        lastView = view;
+        const replay = own.getReplay();
+        if (aimShown && frame === 0 && replay && aim) {
+          const obj = replay.objects[aim.index];
+          if (obj) {
+            const action = { object_id: obj.id, angle: aim.angle, magnitude: aim.magnitude };
+            drawFrame(ctx, view, { ...replay, action }, 0, { showTrails: false, showAction: true });
+          }
+        }
+        const o = other();
+        const k = targetIndex();
+        const obj = replay?.objects[k];
+        if (!o || !obj || !worldA || !worldB) return;
+        drawObjectGhost(ctx, view, obj, o.frames, k, frame, {
+          colour: withAlpha("#1c1917", 200),
+          dash: [6, 4],
+        });
+        // A coloured ring on the changed object in this world, so it is easy to find.
+        const p = replay?.frames[frame]?.[k];
+        if (p) {
+          ctx.save();
+          ctx.strokeStyle = withAlpha(slotColour(obj.id), 160);
+          ctx.lineWidth = 2;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          const r = (obj.shape === "box" ? obj.size * Math.SQRT2 : obj.size) * view.scale + 6;
+          const [sx, sy] = toScreen(view, p[0], p[1]);
+          ctx.arc(sx, sy, r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+    }
+    overlay(a, () => worldB);
+    overlay(b, () => worldA);
+
+    // World A drives playback; world B follows (its own controls are hidden).
+    a.onFrame(({ frame }) => {
+      if (b.getReplay() && b.getFrame() !== frame) b.setFrame(frame);
+    });
+    b.onFrame(({ frame }) => {
+      if (a.getReplay() && a.getFrame() !== frame) a.setFrame(frame);
+    });
+
+    function redrawBoth(): void {
+      a.redraw();
+      b.redraw();
+    }
+
+    function showAim(): void {
+      aimShown = true;
+      a.pause();
+      a.setFrame(0);
+      b.setFrame(0);
+      redrawBoth();
+    }
+
+    // --- Drag to push on either world -----------------------------------------------------------
+
+    for (const player of [a, b]) {
+      attachPushDrag(player.canvas, {
+        scene: () => worldA,
+        view: () => lastView,
+        clamp: clampMagnitude,
+        enabled: () => physicsStatus().state === "ready" && worldA !== null,
+        onStart: (i) => {
+          aim = { index: i, angle: aim?.angle ?? 0, magnitude: aim?.magnitude ?? impulseRange[0] };
+          setHint("Drag outward in the direction of the push; release to run it in both worlds.");
+          showAim();
+        },
+        onMove: (next) => {
+          aim = next;
+          redrawBoth();
+        },
+        onRelease: (next) => {
+          aim = next;
+          showAim();
+          const obj = worldA?.objects[next.index];
+          if (!obj) return;
+          const previousTarget = targetIndex();
+          push = { object_id: obj.id, angle: next.angle, magnitude: clampMagnitude(next.magnitude) };
+          if (target === "pushed" && targetIndex() !== previousTarget) resetValue();
+          rerun({ a: true });
+        },
+        onMiss: (reason) => {
+          setHint(
+            reason === "no-object"
+              ? "Start the drag on an object."
+              : "Drag further out from the object to set the direction, then release.",
+          );
+        },
+      });
+    }
+
+    // --- Controls -------------------------------------------------------------------------------
+
+    objectSelect.addEventListener("change", () => {
+      target = objectSelect.value === "pushed" ? "pushed" : Number(objectSelect.value);
+      resetValue();
+      rerun({ a: false });
+    });
+    for (const r of radios) {
+      r.addEventListener("change", () => {
+        if (!r.checked) return;
+        prop = r.value as HiddenProperty;
+        resetValue();
+        rerun({ a: false });
+      });
+    }
+    valueInput.addEventListener("input", () => {
+      value = Number(valueInput.value);
+      syncValueControls();
+    });
+    valueInput.addEventListener("change", () => {
+      value = Number(valueInput.value);
+      syncValueControls();
+      rerun({ a: false });
+    });
+    resetBtn.addEventListener("click", () => {
+      push = null;
+      aimShown = false;
+      rerun({ a: true });
+    });
+    randomBtn.addEventListener("click", () => {
+      scene = { seed: Math.floor(Math.random() * (SEED_MAX + 1)), preset: presetSelect.value || "train" };
+      push = null;
+      aim = null;
+      target = "pushed";
+      worldA = null;
+      worldB = null;
+      rerun({ a: true });
+    });
+
+    // --- Loading and the fallback ---------------------------------------------------------------
+
+    function renderStatus(s: PhysicsStatus): void {
+      if (manifest) {
+        const steps = physicsSteps(manifest);
+        const current = s.state === "failed" ? s.failedAt : s.state;
+        const at = steps.findIndex((x) => x.state === current);
+        stepsList.replaceChildren(
+          ...steps.map((x, k) => {
+            const li = document.createElement("li");
+            let mark: "pending" | "done" | "active" | "failed" = "pending";
+            if (s.state === "ready" || (at >= 0 && k < at)) mark = "done";
+            else if (k === at) mark = s.state === "failed" ? "failed" : "active";
+            li.dataset.state = mark;
+            const label = { pending: "", done: "done", active: "loading", failed: "failed" }[mark];
+            li.textContent = label ? `${x.label}: ${label}` : x.label;
+            return li;
+          }),
+        );
+        stepsList.hidden = s.state === "idle";
+      }
+      statusLine.dataset.kind = s.state === "failed" ? "error" : "info";
+      retryBtn.hidden = s.state !== "failed";
+      switch (s.state) {
+        case "ready": {
+          const v = s.versions;
+          const time = s.loadMs === undefined ? "" : ` Loaded in ${(s.loadMs / 1000).toFixed(1)} s.`;
+          statusLine.textContent = v
+            ? `Ready: Python ${v.python}, numpy ${v.numpy}, pymunk ${v.pymunk} (Chipmunk ${v.chipmunk}).${time}`
+            : `Ready.${time}`;
+          fallbackShown = false;
+          rerun({ a: true });
+          break;
+        }
+        case "failed":
+          statusLine.textContent = `Live physics could not load: ${s.error ?? "unknown error"}. This page needs it to build the two worlds. World A shows a recorded scene instead.`;
+          void showFallback(s.error ?? "unknown error");
+          break;
+        case "idle":
+          statusLine.textContent = "Not loaded.";
+          break;
+        default:
+          statusLine.textContent =
+            "Loading in the background; the page stays usable. On a slow connection this can take a while.";
+      }
+      setControlsEnabled();
+    }
+
+    async function showFallback(error: string): Promise<void> {
+      if (fallbackShown) return;
+      fallbackShown = true;
+      nowLine.textContent = "Live physics is not available, so the two worlds cannot be built.";
+      setHint(null);
+      diffLine.hidden = true;
+      b.setReplay(null);
+      b.setMessage(`World B needs live physics, which could not load (${error}).`, "error");
+      try {
+        const index = await loadReplayIndex();
+        const entry =
+          index.replays.find((r) => r.seed === scene.seed && r.preset === scene.preset) ?? index.replays[0];
+        if (!entry) throw new Error("no recorded scenes are listed");
+        a.setReplay(await loadReplay(entry.file), { autoplay: true });
+        a.setOptions({ loop: true });
+        nowLine.textContent = `Live physics is not available. World A plays a recorded scene (preset ${entry.preset}, seed ${entry.seed}, with the dataset's push) instead.`;
+      } catch (e) {
+        a.setMessage(
+          `Live physics could not load (${error}), and no recorded scene could be shown either (${e instanceof Error ? e.message : String(e)}).`,
+          "error",
+        );
+      }
+    }
+
+    function start(): void {
+      a.setMessage("Loading live physics...");
+      b.setMessage("Loading live physics...");
+      void loadPhysics().catch(() => undefined); // failures arrive through the status listener
+    }
+
+    retryBtn.addEventListener("click", () => {
+      a.setOptions({ loop: false });
+      worldA = null;
+      worldB = null;
+      start();
+    });
+
+    onPhysicsStatus(renderStatus);
+
+    // Start on the first recorded scene, so a fallback shows the same scene the live page would.
+    try {
+      const index = await loadReplayIndex();
+      const first = index.replays.find((r) => r.preset === "train") ?? index.replays[0];
+      if (first) scene = { seed: first.seed, preset: first.preset };
+    } catch {
+      // Keep the default scene; live physics does not need the recorded files.
+    }
+
+    try {
+      manifest = await loadWebEnvManifest();
+      impulseRange = manifest.env.impulse_range;
+      const names = Object.keys(manifest.env.presets).sort((x, y) =>
+        x === "train" ? -1 : y === "train" ? 1 : x.localeCompare(y),
+      );
+      presetSelect.replaceChildren(
+        ...names.map((n) => new Option(n === "train" ? "train (training distribution)" : `${n} (out of distribution)`, n)),
+      );
+      presetSelect.value = scene.preset;
+      renderStatus(physicsStatus());
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      statusLine.dataset.kind = "error";
+      statusLine.textContent = `Live physics is unavailable: ${message}.`;
+      void showFallback(message);
+      return;
+    }
+    resetValue();
+    start();
+  })();
+</script>
+
+<style is:global>
+  /* Global on purpose: the follower player's controls and script-built content are styled here.
+     Every class is prefixed with wi-. */
+  .wi-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4) var(--space-6);
+    align-items: flex-start;
+    padding: var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .wi-field {
+    flex: 1 1 14rem;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .wi-field > label,
+  .wi-props legend {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+    font-weight: 600;
+    font-size: 0.95rem;
+    margin-bottom: var(--space-2);
+    padding: 0;
+  }
+
+  .wi-field output {
+    font-weight: 400;
+    color: var(--muted);
+  }
+
+  .wi-field select,
+  .wi-inline select {
+    width: 100%;
+    min-height: 2.25rem;
+    padding: 0.25rem 0.5rem;
+    font: inherit;
+    font-size: 0.95rem;
+    color: var(--text);
+    background: var(--bg);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+
+  .wi-props {
+    border: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+  }
+
+  .wi-props legend {
+    width: 100%;
+    float: left;
+  }
+
+  .wi-radio {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 2.25rem;
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+
+  .wi-radio input {
+    margin: 0;
+    width: 1.05rem;
+    height: 1.05rem;
+    accent-color: var(--text);
+  }
+
+  .wi-props:disabled .wi-radio {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .wi-value input[type="range"] {
+    width: 100%;
+    margin: 0;
+    min-height: 2rem;
+    accent-color: var(--action);
+  }
+
+  .wi-small {
+    font-size: 0.875rem;
+  }
+
+  .wi-value .wi-small {
+    margin-top: var(--space-1);
+  }
+
+  .wi-worlds {
+    display: grid;
+    gap: var(--space-5);
+    margin-top: var(--space-5);
+  }
+
+  @media (min-width: 48rem) {
+    .wi-worlds {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+
+  .wi-world {
+    min-width: 0;
+  }
+
+  .wi-world__title {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: 1.05rem;
+    margin-bottom: var(--space-2);
+  }
+
+  .wi-tag {
+    display: inline-grid;
+    place-items: center;
+    width: 1.6rem;
+    height: 1.6rem;
+    border-radius: 50%;
+    background: var(--text);
+    color: var(--bg);
+    font-size: 0.9rem;
+    font-weight: 700;
+  }
+
+  /* World B follows world A's clock: hide its own play controls. */
+  .wi-follower .player__controls {
+    display: none;
+  }
+
+  .wi-below {
+    margin-top: var(--space-4);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+    max-width: 52rem;
+  }
+
+  .wi-now {
+    font-weight: 600;
+  }
+
+  .wi-hint,
+  .wi-diff {
+    padding-left: var(--space-3);
+    border-left: 3px solid var(--action);
+  }
+
+  .wi-diff {
+    border-left-color: var(--border-strong);
+  }
+
+  .wi-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-2) var(--space-3);
+  }
+
+  .wi-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: 0.95rem;
+    font-weight: 600;
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .wi-inline select {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+    font-weight: 400;
+  }
+
+  .wi-box {
+    padding: var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .wi-box > * + * {
+    margin-top: var(--space-3);
+  }
+
+  .wi-box h2 {
+    font-size: 1.1rem;
+  }
+
+  .wi-steps {
+    margin: 0;
+    padding-left: 1.25rem;
+    font-size: 0.9rem;
+  }
+
+  .wi-steps li {
+    color: var(--muted);
+  }
+
+  .wi-steps li[data-state="active"] {
+    color: var(--text);
+    font-weight: 600;
+  }
+
+  .wi-steps li[data-state="done"] {
+    color: var(--text);
+  }
+
+  .wi-steps li[data-state="failed"] {
+    color: var(--error);
+    font-weight: 600;
+  }
+
+  .wi-status[data-kind="error"] {
+    color: var(--error);
+  }
+
+  .wi-below [hidden],
+  .wi-box [hidden] {
+    display: none;
+  }
+</style>

@@ -3,9 +3,10 @@
  * Playground: pick a scene, drag to push an object, watch the true physics.
  *
  * Recorded scenes (public/replays/) play at once. Live physics (src/lib/physics.ts: Pymunk in
- * Pyodide, running Curio's own environment code from public/py/) loads only when the visitor
- * asks for it. Hidden properties are never shown here: the live simulation returns replays
- * without them.
+ * Pyodide in a Web Worker, running Curio's own environment code from public/py/) loads only when
+ * the visitor asks for it or first needs it. The hidden properties of each object are hidden by
+ * default so the visitor can try to infer them first; a checkbox shows them (they come from live
+ * physics: the recorded files do not contain them).
  */
 import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
@@ -33,45 +34,53 @@ import { href, REPO_URL } from "../lib/site";
           Drag from an object in the direction you want to push it; a longer drag pushes harder. The
           red arrow shows the push on the first frame, and faint lines trace each path so far.
         </ReplayPlayer>
+        <div class="pg-toolbar">
+          <button type="button" class="button" id="pg-reset" disabled>Reset scene</button>
+          <label class="pg-check">
+            <input type="checkbox" id="pg-show-hidden" />
+            <span>Show hidden properties</span>
+          </label>
+        </div>
         <p class="pg-now" id="pg-now" aria-live="polite">Loading the recorded scenes...</p>
         <p class="pg-hint" id="pg-hint" aria-live="polite" hidden></p>
+        <div class="pg-hidden" id="pg-hidden" aria-live="polite" hidden>
+          <p class="muted pg-small" id="pg-hidden-note"></p>
+          <div class="pg-table-wrap">
+            <table id="pg-hidden-table" hidden>
+              <caption class="visually-hidden">Hidden properties of each object in this scene</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Object</th>
+                  <th scope="col">Mass</th>
+                  <th scope="col">Friction</th>
+                  <th scope="col">Elasticity</th>
+                </tr>
+              </thead>
+              <tbody id="pg-hidden-body"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div class="pg-panel">
-        <section class="pg-box" aria-labelledby="pg-recorded-title">
-          <h2 id="pg-recorded-title">Recorded scenes</h2>
-          <p class="muted">
-            These play at once. Each is a scene from the environment with the push that the dataset
-            generator chose for it.
-          </p>
+        <section class="pg-box" aria-labelledby="pg-scene-title">
+          <h2 id="pg-scene-title">Scene</h2>
           <label class="pg-field">
-            <span>Scene</span>
+            <span>Recorded scene (plays at once)</span>
             <select id="pg-recorded" disabled>
               <option>Loading...</option>
             </select>
           </label>
-        </section>
-
-        <section class="pg-box" aria-labelledby="pg-live-title">
-          <h2 id="pg-live-title">Live physics</h2>
-          <p class="muted">
-            Your own pushes, and scenes other than the recorded ones, are simulated in this browser. That
-            needs Python, numpy and the pymunk physics engine, several megabytes in total, which load
-            only when you ask for them.
-          </p>
-          <button type="button" class="button" id="pg-start">Start live physics</button>
-          <ol class="pg-steps" id="pg-steps" aria-label="Loading steps"></ol>
-          <p class="pg-status" id="pg-status" role="status">Not loaded.</p>
-        </section>
-
-        <section class="pg-box" aria-labelledby="pg-scene-title">
-          <h2 id="pg-scene-title">Any scene</h2>
-          <form id="pg-scene-form" class="pg-form">
+          <form id="pg-scene-form" class="pg-form" aria-label="Any scene">
+            <p class="muted pg-small">
+              Or any scene from the environment, simulated in this browser (this starts live physics
+              if it is not running):
+            </p>
             <label class="pg-field">
               <span>Preset</span>
               <select id="pg-preset" disabled></select>
             </label>
-            <p class="pg-preset-desc muted" id="pg-preset-desc"></p>
+            <p class="pg-preset-desc muted pg-small" id="pg-preset-desc"></p>
             <label class="pg-field">
               <span>Seed</span>
               <input
@@ -86,11 +95,22 @@ import { href, REPO_URL } from "../lib/site";
               />
             </label>
             <div class="pg-buttons">
-              <button type="button" class="button" id="pg-random">Random seed</button>
               <button type="submit" class="button" id="pg-show">Show scene</button>
+              <button type="button" class="button" id="pg-random">New random scene</button>
             </div>
-            <p class="muted pg-small">Needs live physics; starts it if it is not running.</p>
           </form>
+        </section>
+
+        <section class="pg-box" aria-labelledby="pg-live-title">
+          <h2 id="pg-live-title">Live physics</h2>
+          <p class="muted">
+            Your own pushes, and scenes other than the recorded ones, are simulated in this browser, in
+            the background so the page stays responsive. That needs Python, numpy and the pymunk physics
+            engine, several megabytes in total, which load only when you ask for them.
+          </p>
+          <button type="button" class="button" id="pg-start">Start live physics</button>
+          <ol class="pg-steps" id="pg-steps" aria-label="Loading steps"></ol>
+          <p class="pg-status" id="pg-status" role="status">Not loaded.</p>
         </section>
 
         <section class="pg-box" aria-labelledby="pg-push-title">
@@ -142,7 +162,9 @@ import { href, REPO_URL } from "../lib/site";
       </p>
       <p>
         No learned model runs on this page; it shows only the simulator. To see what Curio predicts for
-        the same kind of scene, go to <a href={href("/truth-vs-curio/")}>Truth vs Curio</a>.
+        the same kind of scene, go to <a href={href("/truth-vs-curio/")}>Truth vs Curio</a>. To see how
+        one hidden property changes the outcome of the same push, try
+        <a href={href("/what-if/")}>What if</a>.
       </p>
     </section>
   </div>
@@ -151,8 +173,14 @@ import { href, REPO_URL } from "../lib/site";
 <script>
   import { getPlayer } from "../lib/player";
   import { IMPULSE_MAX } from "../lib/palette";
-  import { drawFrame, toWorld, type View } from "../lib/render";
-  import { loadReplay, loadReplayIndex, type ReplayIndexEntry, type ReplayV1 } from "../lib/replay";
+  import { drawFrame, slotColour, type View } from "../lib/render";
+  import {
+    loadReplay,
+    loadReplayIndex,
+    type HiddenProps,
+    type ReplayIndexEntry,
+    type ReplayV1,
+  } from "../lib/replay";
   import {
     loadPhysics,
     loadWebEnvManifest,
@@ -164,6 +192,7 @@ import { href, REPO_URL } from "../lib/site";
     type PushAction,
     type WebEnvManifest,
   } from "../lib/physics";
+  import { type Aim, attachPushDrag, degrees, objectName } from "../lib/push";
 
   // --- Elements ------------------------------------------------------------------------------
 
@@ -175,6 +204,12 @@ import { href, REPO_URL } from "../lib/site";
 
   const nowLine = el<HTMLParagraphElement>("pg-now");
   const hintLine = el<HTMLParagraphElement>("pg-hint");
+  const resetBtn = el<HTMLButtonElement>("pg-reset");
+  const showHidden = el<HTMLInputElement>("pg-show-hidden");
+  const hiddenBox = el<HTMLDivElement>("pg-hidden");
+  const hiddenNote = el<HTMLParagraphElement>("pg-hidden-note");
+  const hiddenTable = el<HTMLTableElement>("pg-hidden-table");
+  const hiddenBody = el<HTMLTableSectionElement>("pg-hidden-body");
   const recordedSelect = el<HTMLSelectElement>("pg-recorded");
   const startBtn = el<HTMLButtonElement>("pg-start");
   const stepsList = el<HTMLOListElement>("pg-steps");
@@ -198,50 +233,33 @@ import { href, REPO_URL } from "../lib/site";
   // Everything below needs the upgraded player.
   void (async () => {
     const player = await getPlayer("pg-player");
-    const canvas = player.canvas;
-    // The canvas is a drag surface: stop touch scrolling and zooming on it.
-    canvas.style.touchAction = "none";
-    canvas.style.cursor = "crosshair";
 
     // --- State ---------------------------------------------------------------------------------
 
-    const COLOUR_NAMES = ["orange", "blue", "green", "pink", "yellow", "violet"];
     const SEED_MAX = 2147483647;
-    /** Extra hit radius for starting a drag, in CSS pixels (fingers are imprecise). */
-    const HIT_SLOP_PX = 12;
+    /** Show "Simulating..." only if a run takes longer than this, to avoid a flash. */
+    const BUSY_MESSAGE_MS = 250;
 
     type Request =
       | { kind: "scene"; seed: number; preset: string }
-      | { kind: "push"; seed: number; preset: string; action: PushAction | "default" | null };
-
-    interface Aim {
-      index: number; // index into replay.objects
-      angle: number; // radians, counter-clockwise from +x
-      magnitude: number;
-    }
+      | { kind: "push"; seed: number; preset: string; action: PushAction | "default" | null }
+      | { kind: "hidden"; seed: number; preset: string };
 
     let manifest: WebEnvManifest | null = null;
     let impulseRange: [number, number] = [0, IMPULSE_MAX];
     let index: ReplayIndexEntry[] = [];
     /** The scene the push controls apply to: its seed, preset and current replay. */
     let scene: { seed: number; preset: string; replay: ReplayV1 } | null = null;
+    /** Hidden properties per scene ("preset/seed"), from live runs. */
+    const hiddenCache = new Map<string, HiddenProps[]>();
     let aim: Aim | null = null;
     let aimShown = false;
-    let drag: { pointerId: number } | null = null;
     let lastView: View | null = null;
-    let pending: Request | null = null;
-    let busy = false;
+    /** Latest request waiting for live physics or for the running simulation. */
+    let queued: Request | null = null;
+    let running = false;
 
     // --- Small helpers -------------------------------------------------------------------------
-
-    function objectName(slot: number, shape: string): string {
-      return `Object ${slot} (${COLOUR_NAMES[slot] ?? "grey"} ${shape})`;
-    }
-
-    function degrees(rad: number): number {
-      const d = Math.round((rad * 180) / Math.PI) % 360;
-      return d < 0 ? d + 360 : d;
-    }
 
     function clampMagnitude(m: number): number {
       return Math.min(impulseRange[1], Math.max(impulseRange[0], m));
@@ -250,6 +268,10 @@ import { href, REPO_URL } from "../lib/site";
     function setHint(text: string | null): void {
       hintLine.hidden = text === null;
       hintLine.textContent = text ?? "";
+    }
+
+    function sceneKey(preset: string, seed: number): string {
+      return `${preset}/${seed}`;
     }
 
     function describeAction(replay: ReplayV1, source: "dataset" | "yours"): string {
@@ -265,6 +287,59 @@ import { href, REPO_URL } from "../lib/site";
       return physicsStatus().state === "ready";
     }
 
+    function physicsLoading(): boolean {
+      return !["idle", "ready", "failed"].includes(physicsStatus().state);
+    }
+
+    // --- Hidden properties ---------------------------------------------------------------------
+
+    function renderHidden(): void {
+      hiddenBox.hidden = !showHidden.checked;
+      if (!showHidden.checked) return;
+      if (!scene) {
+        hiddenNote.textContent = "No scene is loaded.";
+        hiddenTable.hidden = true;
+        return;
+      }
+      const hidden = hiddenCache.get(sceneKey(scene.preset, scene.seed));
+      if (!hidden) {
+        hiddenTable.hidden = true;
+        if (physicsReady()) {
+          hiddenNote.textContent = "Looking them up with live physics...";
+          request({ kind: "hidden", seed: scene.seed, preset: scene.preset });
+        } else if (physicsLoading()) {
+          hiddenNote.textContent = "They will appear once live physics has loaded.";
+        } else {
+          hiddenNote.textContent =
+            "The recorded files do not contain them; they come from live physics, which is not loaded. Press Start live physics to see them.";
+        }
+        return;
+      }
+      hiddenNote.textContent =
+        "Elasticity is the bounciness: 0 does not bounce at all, 1 would bounce back at full speed. Walls, floor and ramps have friction and elasticity 1, so these are the effective values against them.";
+      hiddenTable.hidden = false;
+      hiddenBody.replaceChildren(
+        ...scene.replay.objects.map((o, i) => {
+          const h = hidden[i];
+          const tr = document.createElement("tr");
+          const th = document.createElement("th");
+          th.scope = "row";
+          const dot = document.createElement("span");
+          dot.className = "pg-dot";
+          dot.style.background = slotColour(o.id);
+          th.append(dot, objectName(o.id, o.shape));
+          tr.append(th);
+          for (const v of h ? [h.mass, h.friction, h.elasticity] : []) {
+            const td = document.createElement("td");
+            td.className = "num";
+            td.textContent = v.toFixed(2);
+            tr.append(td);
+          }
+          return tr;
+        }),
+      );
+    }
+
     // --- Showing a scene -----------------------------------------------------------------------
 
     function show(
@@ -274,6 +349,7 @@ import { href, REPO_URL } from "../lib/site";
       const { seed, preset } = replay.meta;
       const sameScene = scene !== null && scene.seed === seed && scene.preset === preset;
       scene = { seed, preset, replay };
+      if (replay.hidden) hiddenCache.set(sceneKey(preset, seed), replay.hidden);
       aimShown = false;
       player.setReplay(replay, { autoplay: opts.autoplay });
 
@@ -299,7 +375,8 @@ import { href, REPO_URL } from "../lib/site";
 
       const where = opts.origin === "recorded" ? "Recorded scene" : "Simulated in this browser";
       nowLine.textContent = `${where}: preset ${preset}, seed ${seed}, ${describeAction(replay, opts.source)}.`;
-      setHint(replay.action ? null : "Drag from an object to push it.");
+      setHint(replay.action ? null : "Drag from an object to push it, or press Play to watch it with no push.");
+      renderHidden();
       updateButtons();
     }
 
@@ -315,32 +392,59 @@ import { href, REPO_URL } from "../lib/site";
 
     // --- Live physics --------------------------------------------------------------------------
 
-    async function run(request: Request): Promise<void> {
+    /** Run `req` as soon as possible; a newer request replaces one that has not started yet. */
+    function request(req: Request): void {
+      // A pending scene or push returns the hidden properties too; do not replace it.
+      if (req.kind === "hidden" && queued && queued.kind !== "hidden") return;
+      queued = req;
       if (!physicsReady()) {
-        pending = request;
-        if (physicsStatus().state === "idle" || physicsStatus().state === "failed") void startPhysics();
-        setHint("This will run as soon as live physics is ready.");
+        const state = physicsStatus().state;
+        if (state === "idle" || state === "failed") void startPhysics();
+        if (req.kind !== "hidden") setHint("This will run as soon as live physics is ready.");
+        updateButtons();
         return;
       }
-      busy = true;
-      updateButtons();
-      player.pause();
-      player.setMessage("Simulating...");
+      void drain();
+    }
+
+    async function drain(): Promise<void> {
+      if (running) return;
+      running = true;
       try {
-        const physics = await loadPhysics();
-        const action = request.kind === "scene" ? null : request.action;
-        const replay = await physics.simulate(request.seed, request.preset, action);
-        const source = action === "default" ? "dataset" : "yours";
-        // A new scene with no push is shown paused at the start, ready to aim.
-        show(replay, { origin: "live", source, autoplay: request.kind === "push" });
-        if (request.kind === "scene") {
-          setHint("Drag from an object to push it, or press Play to watch it with no push.");
+        while (queued && physicsReady()) {
+          const next = queued;
+          queued = null;
+          await execute(next);
         }
-      } catch (e) {
-        player.setMessage(`The simulation failed. ${e instanceof Error ? e.message : String(e)}`, "error");
       } finally {
-        busy = false;
+        running = false;
         updateButtons();
+      }
+    }
+
+    async function execute(req: Request): Promise<void> {
+      const physics = await loadPhysics();
+      if (req.kind === "hidden") {
+        try {
+          const r = await physics.simulate(req.seed, req.preset, null, { hidden: true });
+          if (r.hidden) hiddenCache.set(sceneKey(req.preset, req.seed), r.hidden);
+          renderHidden();
+        } catch (e) {
+          hiddenNote.textContent = `They could not be looked up: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        return;
+      }
+      const slow = setTimeout(() => player.setMessage("Simulating..."), BUSY_MESSAGE_MS);
+      try {
+        const action = req.kind === "scene" ? null : req.action;
+        const replay = await physics.simulate(req.seed, req.preset, action, { hidden: true });
+        clearTimeout(slow);
+        const source = action === "default" ? "dataset" : "yours";
+        // A scene with no push is shown paused at the start, ready to aim.
+        show(replay, { origin: "live", source, autoplay: action !== null });
+      } catch (e) {
+        clearTimeout(slow);
+        player.setMessage(`The simulation failed. ${e instanceof Error ? e.message : String(e)}`, "error");
       }
     }
 
@@ -350,9 +454,7 @@ import { href, REPO_URL } from "../lib/site";
       } catch {
         return; // the status listener shows the error
       }
-      const next = pending;
-      pending = null;
-      if (next) await run(next);
+      void drain();
     }
 
     function renderStatus(s: PhysicsStatus): void {
@@ -382,39 +484,50 @@ import { href, REPO_URL } from "../lib/site";
           break;
         case "ready": {
           const v = s.versions;
+          const time = s.loadMs === undefined ? "" : ` Loaded in ${(s.loadMs / 1000).toFixed(1)} s.`;
           statusLine.textContent = v
-            ? `Ready: Python ${v.python}, numpy ${v.numpy}, pymunk ${v.pymunk} (Chipmunk ${v.chipmunk}).`
-            : "Ready.";
+            ? `Ready: Python ${v.python}, numpy ${v.numpy}, pymunk ${v.pymunk} (Chipmunk ${v.chipmunk}).${time}`
+            : `Ready.${time}`;
           break;
         }
-        case "failed":
+        case "failed": {
           statusLine.textContent = `Live physics could not start: ${s.error ?? "unknown error"}. The recorded scenes still play. You can try again.`;
-          pending = null;
-          setHint(null);
+          const hadRequest = queued !== null && queued.kind !== "hidden";
+          queued = null;
+          setHint(
+            hadRequest
+              ? "Live physics could not load (see the Live physics panel), so that could not run. The recorded scene is still shown."
+              : null,
+          );
           break;
+        }
         default:
-          statusLine.textContent = "Loading. On a slow connection this can take a while.";
+          statusLine.textContent =
+            "Loading in the background; the page stays usable. On a slow connection this can take a while.";
       }
       startBtn.hidden = s.state === "ready";
       startBtn.disabled = s.state !== "idle" && s.state !== "failed";
       startBtn.textContent = s.state === "failed" ? "Try again" : "Start live physics";
+      if (s.state === "ready" || s.state === "failed") renderHidden();
+      if (s.state === "ready") void drain();
       updateButtons();
     }
 
     // --- Controls ------------------------------------------------------------------------------
 
     function updateButtons(): void {
-      const loading = !["idle", "ready", "failed"].includes(physicsStatus().state);
       const live = manifest !== null;
       const haveScene = scene !== null && live;
-      for (const b of [pushBtn, defaultBtn, noneBtn]) b.disabled = !haveScene || busy;
+      for (const b of [pushBtn, defaultBtn, noneBtn]) b.disabled = !haveScene;
       objectSelect.disabled = !haveScene;
       angleInput.disabled = !haveScene;
       magInput.disabled = !haveScene;
-      showBtn.disabled = !live || busy;
+      showBtn.disabled = !live;
       randomBtn.disabled = !live;
       presetSelect.disabled = !live;
-      showBtn.textContent = loading && pending?.kind === "scene" ? "Waiting for live physics..." : "Show scene";
+      resetBtn.disabled = scene === null;
+      const waiting = physicsLoading() && queued?.kind === "scene";
+      showBtn.textContent = waiting ? "Waiting for live physics..." : "Show scene";
     }
 
     function syncAimControls(): void {
@@ -445,16 +558,16 @@ import { href, REPO_URL } from "../lib/site";
         n_ramps: "ramps",
         ramp_angle_deg: "ramp angle in degrees",
       };
-      const fmt = (v: [number, number]) => `${v[0]} to ${v[1]}`;
+      const fmtRange = (v: [number, number]) => `${v[0]} to ${v[1]}`;
       const keys = Object.keys(labels) as (keyof PresetRanges)[];
       if (!train || name === "train") {
         const shown: (keyof PresetRanges)[] = ["mass", "friction", "elasticity", "n_objects"];
-        presetDesc.textContent = `The training distribution: ${shown.map((k) => `${labels[k]} ${fmt(r[k])}`).join(", ")}.`;
+        presetDesc.textContent = `The training distribution: ${shown.map((k) => `${labels[k]} ${fmtRange(r[k])}`).join(", ")}.`;
         return;
       }
       const diff = keys.filter((k) => r[k][0] !== train[k][0] || r[k][1] !== train[k][1]);
       presetDesc.textContent = diff.length
-        ? `Outside the training range: ${diff.map((k) => `${labels[k]} ${fmt(r[k])} (training: ${fmt(train[k])})`).join(", ")}.`
+        ? `Outside the training range: ${diff.map((k) => `${labels[k]} ${fmtRange(r[k])} (training: ${fmtRange(train[k])})`).join(", ")}.`
         : "Same ranges as training.";
     }
 
@@ -474,8 +587,8 @@ import { href, REPO_URL } from "../lib/site";
     }
 
     function requestPush(action: PushAction | "default" | null): void {
-      if (!scene || busy) return;
-      void run({ kind: "push", seed: scene.seed, preset: scene.preset, action });
+      if (!scene) return;
+      request({ kind: "push", seed: scene.seed, preset: scene.preset, action });
     }
 
     // Draw the aimed push over frame 0, with the renderer's own arrow (same length rule).
@@ -493,115 +606,48 @@ import { href, REPO_URL } from "../lib/site";
 
     // --- Dragging on the canvas ----------------------------------------------------------------
 
-    function worldPoint(e: PointerEvent): [number, number] | null {
-      if (!lastView) return null;
-      const rect = canvas.getBoundingClientRect();
-      return toWorld(lastView, e.clientX - rect.left, e.clientY - rect.top);
-    }
-
-    /** Index of the object under world point (x, y) at frame 0, or -1. */
-    function hitTest(x: number, y: number): number {
-      if (!scene || !lastView) return -1;
-      const slop = HIT_SLOP_PX / lastView.scale;
-      let best = -1;
-      let bestDist = Infinity;
-      scene.replay.objects.forEach((o, i) => {
-        const p = scene?.replay.frames[0]?.[i];
-        if (!p) return;
-        const dx = x - p[0];
-        const dy = y - p[1];
-        let inside: boolean;
-        if (o.shape === "circle") {
-          inside = Math.hypot(dx, dy) <= o.size + slop;
-        } else {
-          const c = Math.cos(-p[2]);
-          const s = Math.sin(-p[2]);
-          const lx = dx * c - dy * s;
-          const ly = dx * s + dy * c;
-          inside = Math.abs(lx) <= o.size + slop && Math.abs(ly) <= o.size + slop;
+    attachPushDrag(player.canvas, {
+      scene: () => scene?.replay ?? null,
+      view: () => lastView,
+      clamp: clampMagnitude,
+      enabled: () => {
+        if (manifest === null) {
+          setHint("Live physics is not available, so pushes cannot be run. The recorded scenes still play.");
+          return false;
         }
-        const d = Math.hypot(dx, dy);
-        if (inside && d < bestDist) {
-          best = i;
-          bestDist = d;
-        }
-      });
-      return best;
-    }
-
-    /** Aim from the object's centre towards (x, y); returns false while still inside the object. */
-    function aimTowards(x: number, y: number): boolean {
-      if (!scene || !aim) return false;
-      const obj = scene.replay.objects[aim.index];
-      const p = scene.replay.frames[0]?.[aim.index];
-      if (!obj || !p) return false;
-      const dx = x - p[0];
-      const dy = y - p[1];
-      const length = Math.hypot(dx, dy);
-      if (length <= obj.size) return false;
-      aim.angle = Math.atan2(dy, dx);
-      // Inverse of the renderer's arrow length (obj.size + 30 + 120 * magnitude / IMPULSE_MAX), so
-      // the arrow tip follows the pointer until the strength reaches its limit.
-      aim.magnitude = clampMagnitude(((length - obj.size - 30) / 120) * IMPULSE_MAX);
-      syncAimControls();
-      return true;
-    }
-
-    canvas.addEventListener("pointerdown", (e) => {
-      if (!scene || busy || (e.pointerType === "mouse" && e.button !== 0)) return;
-      if (manifest === null) {
-        setHint("Live physics is not available, so pushes cannot be run. The recorded scenes still play.");
-        return;
-      }
-      player.pause();
-      player.setFrame(0);
-      const point = worldPoint(e);
-      const i = point ? hitTest(point[0], point[1]) : -1;
-      if (!point || i < 0 || !aim) {
-        aimShown = false;
+        return scene !== null;
+      },
+      onStart: (i) => {
+        if (!aim) return;
+        aim.index = i;
+        syncAimControls();
+        setHint("Drag outward in the direction of the push; release to run it.");
+        showAimOverlay();
+      },
+      onMove: (next) => {
+        aim = next;
+        syncAimControls();
         player.redraw();
-        setHint("Start the drag on an object.");
-        return;
-      }
-      e.preventDefault();
-      drag = { pointerId: e.pointerId };
-      aim.index = i;
-      try {
-        canvas.setPointerCapture(e.pointerId);
-      } catch {
-        // No capture (e.g. the pointer is already gone); moves over the canvas still work.
-      }
-      syncAimControls();
-      setHint("Drag outward in the direction of the push; release to run it.");
-      showAimOverlay();
+      },
+      onRelease: (next) => {
+        aim = next;
+        syncAimControls();
+        showAimOverlay();
+        setHint(null);
+        requestPush(aimAction());
+      },
+      onMiss: (reason) => {
+        if (reason === "no-object") {
+          player.pause();
+          player.setFrame(0);
+          aimShown = false;
+          player.redraw();
+          setHint("Start the drag on an object.");
+        } else {
+          setHint("Drag further out from the object to set the direction, then release.");
+        }
+      },
     });
-
-    canvas.addEventListener("pointermove", (e) => {
-      if (!drag || e.pointerId !== drag.pointerId) return;
-      const point = worldPoint(e);
-      if (point && aimTowards(point[0], point[1])) player.redraw();
-    });
-
-    function endDrag(e: PointerEvent, cancelled: boolean): void {
-      if (!drag || e.pointerId !== drag.pointerId) return;
-      drag = null;
-      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
-      if (cancelled) return;
-      const point = worldPoint(e);
-      if (!point || !aimTowards(point[0], point[1])) {
-        setHint("Drag further out from the object to set the direction, then release.");
-        return;
-      }
-      player.redraw();
-      if (physicsStatus().state === "idle" || physicsStatus().state === "failed") {
-        setHint("Live physics is not loaded yet. Press Push to load it and run this push.");
-        return;
-      }
-      requestPush(aimAction());
-    }
-
-    canvas.addEventListener("pointerup", (e) => endDrag(e, false));
-    canvas.addEventListener("pointercancel", (e) => endDrag(e, true));
 
     // --- Form controls -------------------------------------------------------------------------
 
@@ -633,9 +679,28 @@ import { href, REPO_URL } from "../lib/site";
     defaultBtn.addEventListener("click", () => requestPush("default"));
     noneBtn.addEventListener("click", () => requestPush(null));
 
+    resetBtn.addEventListener("click", () => {
+      if (!scene) return;
+      aimShown = false;
+      if (physicsReady()) {
+        // The same scene with no push, paused at the start, ready to aim.
+        request({ kind: "scene", seed: scene.seed, preset: scene.preset });
+      } else {
+        player.pause();
+        player.setFrame(0);
+        player.redraw();
+        setHint("Back at the start. Drag from an object to push it.");
+      }
+    });
+
+    showHidden.addEventListener("change", renderHidden);
+
     presetSelect.addEventListener("change", describePreset);
     randomBtn.addEventListener("click", () => {
-      seedInput.value = String(Math.floor(Math.random() * (SEED_MAX + 1)));
+      const seed = Math.floor(Math.random() * (SEED_MAX + 1));
+      seedInput.value = String(seed);
+      seedInput.setCustomValidity("");
+      request({ kind: "scene", seed, preset: presetSelect.value });
     });
     sceneForm.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -646,7 +711,7 @@ import { href, REPO_URL } from "../lib/site";
         return;
       }
       seedInput.setCustomValidity("");
-      void run({ kind: "scene", seed, preset: presetSelect.value });
+      request({ kind: "scene", seed, preset: presetSelect.value });
     });
     seedInput.addEventListener("input", () => seedInput.setCustomValidity(""));
 
@@ -713,10 +778,11 @@ import { href, REPO_URL } from "../lib/site";
 </script>
 
 <style is:global>
-  /* Global on purpose: the loading steps and options are built by the script above, and Astro
-     scoping would not reach them. Every class is prefixed with pg-. */
+  /* Global on purpose: the loading steps, options and table rows are built by the script above,
+     and Astro scoping would not reach them. Every class is prefixed with pg-. */
   .pg-layout {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-6);
     align-items: start;
   }
@@ -734,7 +800,32 @@ import { href, REPO_URL } from "../lib/site";
 
   .pg-panel {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-4);
+  }
+
+  .pg-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-5);
+    margin-top: var(--space-3);
+  }
+
+  .pg-check {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 2.25rem;
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+
+  .pg-check input {
+    margin: 0;
+    width: 1.05rem;
+    height: 1.05rem;
+    accent-color: var(--text);
   }
 
   .pg-now {
@@ -750,6 +841,56 @@ import { href, REPO_URL } from "../lib/site";
 
   .pg-hint[hidden] {
     display: none;
+  }
+
+  .pg-hidden {
+    margin-top: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .pg-hidden > * + * {
+    margin-top: var(--space-2);
+  }
+
+  .pg-table-wrap {
+    overflow-x: auto;
+  }
+
+  .pg-hidden table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.95rem;
+  }
+
+  .pg-hidden th,
+  .pg-hidden td {
+    padding: var(--space-1) var(--space-2);
+    font-size: 0.9rem;
+    border-bottom: 1px solid var(--border);
+    text-align: right;
+    white-space: nowrap;
+  }
+
+  .pg-hidden th:first-child {
+    text-align: left;
+    font-weight: 400;
+  }
+
+  .pg-hidden thead th {
+    font-weight: 600;
+  }
+
+  .pg-dot {
+    display: inline-block;
+    width: 0.7rem;
+    height: 0.7rem;
+    margin-right: var(--space-2);
+    border-radius: 50%;
+    border: 1px solid #1c1917;
+    vertical-align: -0.05rem;
   }
 
   .pg-box {

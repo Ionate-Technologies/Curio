@@ -18,8 +18,11 @@ export interface NavItem {
 export const NAV: readonly NavItem[] = [
   { href: "/", label: "Home" },
   { href: "/playground/", label: "Playground" },
+  { href: "/what-if/", label: "What if" },
   { href: "/truth-vs-curio/", label: "Truth vs Curio" },
   { href: "/guess/", label: "Guess the mass" },
+  { href: "/experiment/", label: "Watch Curio experiment" },
+  { href: "/gallery/", label: "Gallery" },
   { href: "/results/", label: "Results" },
   { href: "/log/", label: "Research log" },
 ];

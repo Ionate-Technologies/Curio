@@ -428,6 +428,22 @@ const rows = xVals.map((x) => ({
     font-size: 11.5px;
   }
 
+  /* The SVG scales with its box (viewBox 400 wide), so on a phone the text above shrinks to
+     about 10 px. Use larger user units there so it renders at about 12 to 13 px. */
+  @media (max-width: 40rem) {
+    .line-chart__ticks text {
+      font-size: 14.5px;
+    }
+
+    .line-chart__axis-label {
+      font-size: 15px;
+    }
+
+    .line-chart__refs text {
+      font-size: 14px;
+    }
+  }
+
   .line-chart__band {
     fill: var(--c);
     opacity: 0.12;

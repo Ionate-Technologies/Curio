@@ -93,8 +93,8 @@
   },
   {
    "path": "curio_web.py",
-   "bytes": 3117,
-   "sha256": "6bd8d61d9152a0d9c05c5671fe083647246e05c1316b7934e1f2a93e5acd7abe"
+   "bytes": 5232,
+   "sha256": "aab72f2af9760dfd1f89249a03e657bbf4add0deed05825a113a753469406349"
   }
  ],
  "env": {

@@ -246,3 +246,285 @@ test.describe("screenshots", () => {
     await page.screenshot({ path: join(SCREENSHOT_DIR, "home-dark-1280.png"), fullPage: true });
   });
 });
+
+// --- Watch Curio experiment and Gallery (recorded runs; data from export_site_experiments.py
+// and export_site_data.py) ---
+
+const RECORDED_PAGES = [
+  { path: "/experiment/", name: "experiment" },
+  { path: "/gallery/", name: "gallery" },
+] as const;
+
+async function settleRecorded(page: Page, path: string): Promise<void> {
+  await page.waitForLoadState("networkidle");
+  if (path === "/experiment/") {
+    await expect(page.locator("#xp-player-a [data-player-counter]")).not.toHaveText("-- / --", { timeout: 15_000 });
+    await expect(page.locator("#xp-error svg[role=img]")).toBeVisible();
+  }
+  if (path === "/gallery/") {
+    await expect(page.locator("#gal-grid [data-player-counter]").first()).not.toHaveText("-- / --", { timeout: 15_000 });
+  }
+}
+
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`recorded pages (${scheme})`, () => {
+    test.use({ colorScheme: scheme });
+    for (const p of RECORDED_PAGES) {
+      test(`${p.name} loads cleanly`, async ({ page, baseURL }) => {
+        const problems = watch(page, baseURL!);
+        await page.goto(p.path);
+        await settleRecorded(page, p.path);
+        await expect(page.locator("h1")).toHaveCount(1);
+        expect(problems).toEqual([]);
+      });
+    }
+  });
+}
+
+test.describe("recorded pages at phone width", () => {
+  test.use({ viewport: { width: 360, height: 740 } });
+  for (const p of RECORDED_PAGES) {
+    test(`${p.name} has no horizontal scroll at 360 px`, async ({ page }) => {
+      await page.goto(p.path);
+      await settleRecorded(page, p.path);
+      expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    });
+  }
+});
+
+test("Watch Curio experiment steps rounds and switches strategies", async ({ page }) => {
+  await page.goto("/experiment/");
+  await settleRecorded(page, "/experiment/");
+  const label = page.locator("#xp-round-label");
+  await expect(label).toContainText("Round 0");
+  await expect(page.locator(".xp__col[data-side=a] [data-push]")).toContainText("before any push");
+  await page.locator("#xp-next").click();
+  await expect(label).toContainText("Round 1");
+  await expect(page).toHaveURL(/round=1/);
+  await expect(page.locator(".xp__col[data-side=a] [data-push]")).toContainText("pushed the");
+  // One mass row per object, with the estimate and the true mass as text.
+  const rows = page.locator(".xp__col[data-side=b] .xp-mass__row");
+  expect(await rows.count()).toBeGreaterThanOrEqual(3);
+  await expect(rows.first()).toContainText(/estimate \d/);
+  await expect(rows.first()).toContainText(/true \d/);
+  await page.locator("#xp-a").selectOption("random");
+  await expect(page).toHaveURL(/left=random/);
+  await expect(page.locator(".xp__col[data-side=a] [data-title]")).toHaveText("Random");
+  await page.locator("#xp-scene").selectOption({ index: 1 });
+  await expect(label).toContainText("Round 0");
+  expect(await page.locator("#xp-error polyline").count()).toBe(2);
+  await expect(page.locator("#xp-status")).toBeHidden();
+  // Summary table rendered at build time, with numbers.
+  const cells = await page.locator(".xp__table td").allTextContents();
+  expect(cells.filter((t) => /\d/.test(t)).length).toBeGreaterThanOrEqual(10);
+});
+
+test("Gallery filters by preset and loads players lazily", async ({ page }) => {
+  await page.goto("/gallery/");
+  const cards = page.locator("#gal-grid > li");
+  const total = await cards.count();
+  expect(total).toBeGreaterThanOrEqual(20);
+  await page.locator('input[name="gal-preset"][value="ood_mass"]').check({ force: true });
+  await expect(page).toHaveURL(/preset=ood_mass/);
+  const visible = page.locator("#gal-grid > li:not([hidden])");
+  expect(await visible.count()).toBeGreaterThan(0);
+  expect(await visible.count()).toBeLessThan(total);
+  expect(await page.locator('#gal-grid > li:not([hidden])[data-preset]:not([data-preset="ood_mass"])').count()).toBe(0);
+  await expect(visible.first().locator("[data-player-counter]")).not.toHaveText("-- / --", { timeout: 15_000 });
+  await page.locator('input[name="gal-preset"][value="all"]').check({ force: true });
+  expect(await page.locator("#gal-grid > li:not([hidden])").count()).toBe(total);
+});
+
+test.describe("screenshots of recorded pages", () => {
+  test.skip(!process.env.SCREENSHOTS, "set SCREENSHOTS=1 to write screenshots");
+  for (const scheme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      for (const p of RECORDED_PAGES) {
+        test(`screenshot ${p.name} ${width} ${scheme}`, async ({ page }) => {
+          mkdirSync(SCREENSHOT_DIR, { recursive: true });
+          await page.emulateMedia({ colorScheme: scheme });
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(p.name === "experiment" ? `${p.path}?round=3` : p.path);
+          await settleRecorded(page, p.path);
+          await page.waitForTimeout(800);
+          await page.screenshot({ path: join(SCREENSHOT_DIR, `${p.name}-${width}-${scheme}.png`), fullPage: true });
+        });
+      }
+    }
+  }
+});
+
+// --- Live pages in the physics Web Worker (What if, Playground drag) ---------------------------
+
+/** Screen point of object `i` at frame 0 of a player's replay. */
+async function objectOnCanvas(page: Page, playerId: string, i: number): Promise<{ x: number; y: number }> {
+  return page.evaluate(
+    ([id, k]) => {
+      const el = document.getElementById(id) as HTMLElement & {
+        player: { getReplay(): { frames: number[][][] } | null; canvas: HTMLCanvasElement };
+      };
+      const r = el.player.getReplay();
+      const c = el.player.canvas.getBoundingClientRect();
+      const scale = Math.min(c.width / 800, c.height / 600);
+      const p = r!.frames[0]![k]!;
+      return { x: c.left + p[0]! * scale, y: c.top + c.height - p[1]! * scale };
+    },
+    [playerId, i] as [string, number],
+  );
+}
+
+async function dragFrom(page: Page, from: { x: number; y: number }, dx: number, dy: number): Promise<void> {
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  for (let k = 1; k <= 8; k++) await page.mouse.move(from.x + (dx * k) / 8, from.y + (dy * k) / 8);
+  await page.mouse.up();
+}
+
+/** Records the longest gap between 10 ms timer ticks on the page (main-thread stalls). */
+async function watchMainThread(page: Page): Promise<() => Promise<number>> {
+  await page.evaluate(() => {
+    const w = window as unknown as { __gap: { max: number; last: number } };
+    w.__gap = { max: 0, last: performance.now() };
+    setInterval(() => {
+      const now = performance.now();
+      w.__gap.max = Math.max(w.__gap.max, now - w.__gap.last);
+      w.__gap.last = now;
+    }, 10);
+  });
+  return () => page.evaluate(() => (window as unknown as { __gap: { max: number } }).__gap.max);
+}
+
+test("What if falls back to a recorded scene when the Python runtime cannot load", async ({ page }) => {
+  // Blocks the CDN, so this needs no network and runs everywhere.
+  await page.route(/cdn\.jsdelivr\.net/, (route) => route.abort());
+  await page.goto("/what-if/");
+  await expect(page.locator("#wi-status")).toContainText("could not load", { timeout: 30_000 });
+  await expect(page.locator("#wi-retry")).toBeVisible();
+  await expect(page.locator("#wi-b [data-player-message]")).toContainText("needs live physics");
+  await expect(page.locator("#wi-now")).toContainText("recorded scene");
+  const counter = page.locator("#wi-a [data-player-counter]");
+  await expect(counter).not.toHaveText("-- / --");
+  await page.locator("#wi-a canvas").scrollIntoViewIfNeeded();
+  const frame = async () => Number((await counter.textContent())?.split("/")[0]?.trim());
+  const f0 = await frame();
+  await expect.poll(frame, { timeout: 5_000 }).not.toBe(f0);
+});
+
+test("Playground shows a clear message when the Python runtime cannot load", async ({ page }) => {
+  await page.route(/cdn\.jsdelivr\.net/, (route) => route.abort());
+  await page.goto("/playground/");
+  await expect(page.locator("[data-player-counter]").first()).not.toHaveText("-- / --", { timeout: 15_000 });
+  await page.locator("#pg-start").click();
+  await expect(page.locator("#pg-status")).toContainText("could not start", { timeout: 30_000 });
+  await expect(page.locator("#pg-start")).toHaveText("Try again");
+  await expect(page.locator("#pg-now")).toContainText("Recorded scene");
+});
+
+for (const scheme of ["light", "dark"] as const) {
+  test(`What if (${scheme}) loads cleanly without live physics and fits 360 px`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.route(/cdn\.jsdelivr\.net/, (route) => route.abort());
+    const problems: string[] = [];
+    page.on("pageerror", (err) => problems.push(`pageerror: ${err.message}`));
+    await page.setViewportSize({ width: 360, height: 740 });
+    await page.goto("/what-if/");
+    await expect(page.locator("h1")).toHaveCount(1);
+    await expect(page.locator("#wi-status")).toContainText("could not load", { timeout: 30_000 });
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    expect(problems).toEqual([]);
+  });
+}
+
+test(
+  "What if runs one drag push in two worlds that differ in one property",
+  { tag: "@network" },
+  async ({ page }) => {
+    test.setTimeout(300_000);
+    await page.goto("/what-if/");
+    const gap = await watchMainThread(page);
+    await expect(page.locator("#wi-status")).toContainText(/Ready|could not load/, { timeout: 240_000 });
+    await expect(page.locator("#wi-status")).toContainText("pymunk 7.3.1");
+    await expect(page.locator("#wi-compare")).toContainText("in world B", { timeout: 30_000 });
+
+    await page.locator("#wi-a canvas").scrollIntoViewIfNeeded();
+    await dragFrom(page, await objectOnCanvas(page, "wi-a", 0), 110, -30);
+    await expect(page.locator("#wi-diff")).toBeVisible({ timeout: 30_000 });
+    await expect(page.locator("#wi-now")).toContainText("your push");
+
+    const worlds = await page.evaluate(() => {
+      type R = { frames: number[][][]; action: unknown; hidden?: Record<string, number>[] };
+      type P = { getReplay(): R | null };
+      const ra = (document.getElementById("wi-a") as unknown as { player: P }).player.getReplay()!;
+      const rb = (document.getElementById("wi-b") as unknown as { player: P }).player.getReplay()!;
+      const last = ra.frames.length - 1;
+      const start = ra.frames[0]![0]!;
+      const end = ra.frames[last]![0]!;
+      const differing = ra.hidden!.flatMap((h, i) =>
+        ["mass", "friction", "elasticity"].filter((k) => h[k] !== rb.hidden![i]![k]).map((k) => `${i}.${k}`),
+      );
+      return {
+        pushed: ra.action !== null,
+        sameAction: JSON.stringify(ra.action) === JSON.stringify(rb.action),
+        moved: Math.hypot(end[0]! - start[0]!, end[1]! - start[1]!),
+        differing,
+      };
+    });
+    expect(worlds.pushed).toBe(true);
+    expect(worlds.sameAction).toBe(true);
+    expect(worlds.differing).toEqual(["0.mass"]);
+    expect(worlds.moved).toBeGreaterThan(5);
+
+    // Both worlds play in step.
+    await page.waitForTimeout(500);
+    const frames = await page.evaluate(() =>
+      ["wi-a", "wi-b"].map(
+        (id) => (document.getElementById(id) as unknown as { player: { getFrame(): number } }).player.getFrame(),
+      ),
+    );
+    expect(frames[0]).toBe(frames[1]);
+    expect(frames[0]).toBeGreaterThan(0);
+    // The worker keeps the page responsive: no main-thread stall anywhere near a load or a run.
+    expect(await gap()).toBeLessThan(500);
+  },
+);
+
+test(
+  "Playground drag push runs live in the worker and keeps the page responsive",
+  { tag: "@network" },
+  async ({ page }) => {
+    test.setTimeout(300_000);
+    await page.goto("/playground/");
+    await expect(page.locator("[data-player-counter]").first()).not.toHaveText("-- / --", { timeout: 15_000 });
+    const gap = await watchMainThread(page);
+    await page.locator("#pg-start").click();
+    await expect(page.locator("#pg-status")).toContainText(/Ready|could not start/, { timeout: 240_000 });
+    await expect(page.locator("#pg-status")).toContainText("pymunk 7.3.1");
+
+    await page.locator("#pg-player canvas").scrollIntoViewIfNeeded();
+    await page.evaluate(() => {
+      const p = (document.getElementById("pg-player") as unknown as { player: { pause(): void; setFrame(t: number): void } })
+        .player;
+      p.pause();
+      p.setFrame(0);
+    });
+    await dragFrom(page, await objectOnCanvas(page, "pg-player", 0), 120, -40);
+    await expect(page.locator("#pg-now")).toContainText("your push", { timeout: 30_000 });
+    const moved = await page.evaluate(() => {
+      const r = (document.getElementById("pg-player") as unknown as { player: { getReplay(): { frames: number[][][] } } })
+        .player.getReplay();
+      const a = r.frames[0]![0]!;
+      const b = r.frames[r.frames.length - 1]![0]!;
+      return Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!);
+    });
+    expect(moved).toBeGreaterThan(5);
+
+    // Hidden properties stay hidden until asked for.
+    await expect(page.locator("#pg-hidden")).toBeHidden();
+    await page.locator("#pg-show-hidden").check();
+    await expect(page.locator("#pg-hidden-body tr").first()).toBeVisible();
+
+    await page.locator("#pg-random").click();
+    await expect(page.locator("#pg-now")).toContainText("no push", { timeout: 30_000 });
+    expect(await gap()).toBeLessThan(500);
+  },
+);

@@ -163,6 +163,10 @@ function injectStyles(): void {
 .eot__plot[data-seek="true"] svg { cursor: crosshair; }
 .eot__axis text { font-family: var(--font-mono, monospace); font-size: 11px; fill: var(--muted); }
 .eot__label { font-size: 12px; fill: var(--muted); }
+@media (max-width: 40rem) {
+  .eot__axis text { font-size: 12.5px; }
+  .eot__label { font-size: 13px; }
+}
 .eot__readout { margin: var(--space-2, .5rem) 0 0; font-size: .9rem; color: var(--text);
   font-family: var(--font-mono, monospace); font-variant-numeric: tabular-nums; min-height: 1.6em; }
 .eot__readout span + span::before { content: " | "; color: var(--muted); }
@@ -316,7 +320,9 @@ export class ErrorOverTimeChart {
     this.yMax = Math.max(step, Math.ceil((max * 1.02) / step) * step);
     const yTicks: number[] = [];
     for (let v = 0; v <= this.yMax + step / 2; v += step) yTicks.push(v);
-    const labelW = Math.max(...yTicks.map((v) => this.tickText(v, step).length)) * 7 + 10;
+    // About one monospace character width per tick character (larger text on phones).
+    const charW = w < 640 ? 8 : 7;
+    const labelW = Math.max(...yTicks.map((v) => this.tickText(v, step).length)) * charW + 10;
 
     this.x0 = Math.max(36, labelW);
     this.x1 = w - 10;

@@ -1,14 +1,20 @@
 /**
- * Live physics in the browser: Curio's own environment code running on Pymunk inside Pyodide.
+ * Live physics in the browser: Curio's own environment code running on Pymunk inside Pyodide,
+ * in a Web Worker (src/lib/physics.worker.ts) so the page never freezes while Python loads or
+ * simulates.
  *
- * Nothing is downloaded until a page calls `loadPhysics()` (the Playground calls it only when
- * the visitor asks for live physics). The loader then:
- *   1. loads the Pyodide runtime from jsDelivr, at the exact version in public/py/manifest.json;
- *   2. loads numpy and micropip (built into Pyodide);
- *   3. installs pymunk with micropip at the exact pin used for training (PyPI ships wasm wheels),
- *      and refuses to continue if any other pymunk version ends up loaded;
- *   4. fetches the copied `curio` package and public/py/curio_web.py (listed in the manifest with
- *      SHA-256 hashes, which are checked) and writes them into Pyodide's file system.
+ * Nothing is downloaded until a page calls `loadPhysics()`. The worker then loads, in order
+ * (each step is reported through `onPhysicsStatus`):
+ *   1. the Pyodide runtime from jsDelivr, at the exact version in public/py/manifest.json;
+ *   2. numpy and micropip (built into Pyodide);
+ *   3. pymunk at the exact pin used for training, from PyPI via micropip (PyPI ships wasm
+ *      wheels); any other pymunk version is a failure;
+ *   4. the copied `curio` package and public/py/curio_web.py (listed in the manifest with
+ *      SHA-256 hashes, which are checked) written into Pyodide's file system.
+ * The page and the worker exchange plain JSON-like messages (src/lib/physics-protocol.ts); no
+ * SharedArrayBuffer and no cross-origin-isolation headers are needed, so any static host works.
+ * If a step fails (offline, CDN blocked, a step stalls for two minutes) the state becomes
+ * "failed" with a readable error, and calling loadPhysics() again starts a fresh worker.
  *
  * The manifest and the copied modules are produced by `uv run python scripts/export_web_env.py`.
  * Browser results can differ from desktop runs in the last floating-point bits (different math
@@ -20,19 +26,24 @@
  *                                    world size and pinned versions, usable before the runtime
  *                                    is loaded; validated, fetched once
  *   physicsSteps(manifest)           labelled loading steps, for a progress list
- *   physicsStatus(): PhysicsStatus   current state
+ *   physicsStatus(): PhysicsStatus   current state (with versions and load time once ready)
  *   onPhysicsStatus(cb): () => void  subscribe to state changes (called once immediately)
  *   loadPhysics(): Promise<Physics>  start (or join) loading; after a failure, calling it again
  *                                    retries
- *   Physics.simulate(seed, preset, action) -> Promise<ReplayV1>
+ *   Physics.simulate(seed, preset, action, options?) -> Promise<ReplayV1>
  *     action: null (no push), "default" (the dataset's push for this seed), or a PushAction.
- *     The replay has velocities and no `hidden` field.
+ *     options.hidden: include the hidden properties (default false).
+ *     options.override: { object_id, property, value } replaces one hidden property of one
+ *     object before the run (the What-if page). The replay always has velocities.
+ *   Physics.lastRunMs                time of the last Python simulate call, in the worker
  */
 
+import type { PropertyOverride, WorkerToMain, MainToWorker } from "./physics-protocol";
 import { DataFormatError, fetchJson, parseReplay, type ReplayV1, siteUrl } from "./replay";
 
-// --- Manifest --------------------------------------------------------------------------------
+export type { HiddenProperty, PropertyOverride } from "./physics-protocol";
 
+// --- Manifest --------------------------------------------------------------------------------
 export interface PresetRanges {
   mass: [number, number];
   friction: [number, number];
@@ -52,7 +63,7 @@ export interface PhysicsEnv {
   presets: Record<string, PresetRanges>;
 }
 
-interface ManifestFile {
+export interface ManifestFile {
   path: string;
   bytes: number;
   sha256: string;
@@ -145,6 +156,8 @@ export interface PhysicsStatus {
   error?: string;
   /** Versions reported by the loaded runtime, when state is "ready". */
   versions?: { python: string; numpy: string; pymunk: string; chipmunk: string };
+  /** Wall-clock time from loadPhysics() to ready, in ms, when state is "ready". */
+  loadMs?: number;
 }
 
 let status: PhysicsStatus = { state: "idle" };
@@ -165,35 +178,6 @@ export function onPhysicsStatus(cb: (s: PhysicsStatus) => void): () => void {
   return () => listeners.delete(cb);
 }
 
-// --- Pyodide (minimal typing of what is used) --------------------------------------------------
-
-interface PyProxyLike {
-  destroy?: () => void;
-}
-
-interface CurioWebModule extends PyProxyLike {
-  simulate_json(seed: number, preset: string, actionJson: string): string;
-  versions_json(): string;
-}
-
-interface MicropipModule extends PyProxyLike {
-  install(requirement: string): Promise<void>;
-}
-
-interface PyodideApi {
-  loadPackage(names: string | string[]): Promise<unknown>;
-  pyimport(name: string): unknown;
-  runPython(code: string): unknown;
-  FS: {
-    mkdirTree(path: string): void;
-    writeFile(path: string, data: Uint8Array): void;
-  };
-}
-
-interface PyodideModule {
-  loadPyodide(options: { indexURL: string }): Promise<PyodideApi>;
-}
-
 // --- Public API ------------------------------------------------------------------------------
 
 export interface PushAction {
@@ -205,120 +189,160 @@ export interface PushAction {
   magnitude: number;
 }
 
-export interface Physics {
-  simulate(seed: number, preset: string, action: PushAction | "default" | null): Promise<ReplayV1>;
+export interface SimulateOptions {
+  /** Include the hidden properties (mass, friction, elasticity) in the replay. */
+  hidden?: boolean;
+  /** Replace one hidden property of one object before the run. */
+  override?: PropertyOverride | null;
 }
 
-const SRC_ROOT = "/home/pyodide/curio_web_src";
+export interface Physics {
+  simulate(
+    seed: number,
+    preset: string,
+    action: PushAction | "default" | null,
+    options?: SimulateOptions,
+  ): Promise<ReplayV1>;
+  /** Time of the last Python simulate call in the worker, in ms (0 before the first). */
+  readonly lastRunMs: number;
+}
+
+interface Pending {
+  resolve: (r: { json: string; ms: number }) => void;
+  reject: (e: Error) => void;
+}
 
 let loading: Promise<Physics> | null = null;
+let worker: Worker | null = null;
 
 /** Start loading live physics (once); resolves when simulate() can be called. */
 export function loadPhysics(): Promise<Physics> {
   if (!loading) {
     loading = load().catch((e: unknown) => {
-      loading = null; // allow a retry
+      loading = null; // allow a retry with a fresh worker
+      worker?.terminate();
+      worker = null;
       throw e;
     });
   }
   return loading;
 }
 
-function errorText(e: unknown): string {
-  const text = e instanceof Error ? e.message : String(e);
-  // Python tracebacks are long; the last non-empty line names the error.
-  const lines = text.split("\n").filter((l) => l.trim() !== "");
-  return lines[lines.length - 1] ?? text;
-}
-
-async function step<T>(state: PhysicsState, work: () => Promise<T>): Promise<T> {
-  setStatus({ state });
-  try {
-    return await work();
-  } catch (e) {
-    const error = errorText(e);
-    setStatus({ state: "failed", failedAt: state, error });
-    throw new Error(error);
-  }
-}
-
-async function sha256Hex(data: Uint8Array): Promise<string | null> {
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) return null; // not a secure context; skip the integrity check
-  const digest = await subtle.digest("SHA-256", data as Uint8Array<ArrayBuffer>);
-  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function fetchSource(file: ManifestFile): Promise<Uint8Array> {
-  const path = `py/${file.path}`;
-  const res = await fetch(siteUrl(path));
-  if (!res.ok) throw new Error(`${path} could not be fetched (HTTP ${res.status})`);
-  const data = new Uint8Array(await res.arrayBuffer());
-  const hash = await sha256Hex(data);
-  if (hash !== null && hash !== file.sha256) {
-    throw new Error(`${path} does not match public/py/manifest.json (stale cache or export)`);
-  }
-  return data;
+function fail(failedAt: PhysicsState, error: string): Error {
+  setStatus({ state: "failed", failedAt, error });
+  return new Error(error);
 }
 
 async function load(): Promise<Physics> {
+  const t0 = performance.now();
   let manifest: WebEnvManifest;
   try {
     manifest = await loadWebEnvManifest();
   } catch (e) {
-    const error = errorText(e);
-    setStatus({ state: "failed", failedAt: "loading-runtime", error });
-    throw new Error(error);
+    throw fail("loading-runtime", e instanceof Error ? e.message : String(e));
   }
-  const pyodide = await step("loading-runtime", async () => {
-    const url = `${manifest.pyodide.index_url}pyodide.mjs`;
-    const mod = (await import(/* @vite-ignore */ url)) as PyodideModule;
-    return mod.loadPyodide({ indexURL: manifest.pyodide.index_url });
+
+  setStatus({ state: "loading-runtime" });
+  let w: Worker;
+  try {
+    w = new Worker(new URL("./physics.worker.ts", import.meta.url), {
+      type: "module",
+      name: "curio-physics",
+    });
+  } catch (e) {
+    throw fail(
+      "loading-runtime",
+      `this browser cannot start the physics worker (${e instanceof Error ? e.message : String(e)})`,
+    );
+  }
+  worker = w;
+
+  const pending = new Map<number, Pending>();
+  let nextId = 1;
+  let lastRunMs = 0;
+  let settle: { resolve: () => void; reject: (e: Error) => void } | null = null;
+  const readyPromise = new Promise<void>((resolve, reject) => {
+    settle = { resolve, reject };
   });
 
-  await step("loading-packages", () => pyodide.loadPackage(manifest.packages.pyodide));
+  const failAll = (error: string): void => {
+    for (const p of pending.values()) p.reject(new Error(error));
+    pending.clear();
+  };
 
-  await step("installing-pymunk", async () => {
-    const micropip = pyodide.pyimport("micropip") as MicropipModule;
-    for (const req of manifest.packages.micropip) await micropip.install(req);
-    micropip.destroy?.();
-    const version = String(pyodide.runPython("import pymunk; pymunk.version"));
-    if (version !== manifest.pymunk_version) {
-      throw new Error(
-        `pymunk ${version} was loaded, but training used ${manifest.pymunk_version}; live physics is disabled`,
-      );
+  w.addEventListener("message", (e: MessageEvent<WorkerToMain>) => {
+    const msg = e.data;
+    if (msg.type === "status") {
+      if (msg.status.state === "ready") {
+        setStatus({ ...msg.status, loadMs: Math.round(performance.now() - t0) });
+        settle?.resolve();
+      } else {
+        setStatus(msg.status);
+        if (msg.status.state === "failed") {
+          const error = msg.status.error ?? "unknown error";
+          failAll(error);
+          settle?.reject(new Error(error));
+        }
+      }
+      return;
+    }
+    const p = pending.get(msg.id);
+    if (!p) return;
+    pending.delete(msg.id);
+    if (msg.ok) p.resolve({ json: msg.json, ms: msg.ms });
+    else p.reject(new Error(msg.error));
+  });
+  w.addEventListener("error", (e: ErrorEvent) => {
+    e.preventDefault();
+    const error = `the physics worker stopped (${e.message || "it could not be loaded"})`;
+    const at = status.state === "failed" || status.state === "ready" ? "loading-runtime" : status.state;
+    if (status.state !== "failed") setStatus({ state: "failed", failedAt: at, error });
+    failAll(error);
+    settle?.reject(new Error(error));
+    if (worker === w) {
+      // Also after a crash once ready: the next loadPhysics() starts a fresh worker.
+      w.terminate();
+      worker = null;
+      loading = null;
     }
   });
 
-  // Returned wrapped: resolving a promise with a PyProxy itself would probe it for `.then`.
-  const { module } = await step("loading-curio", async () => {
-    const sources = await Promise.all(manifest.files.map(fetchSource));
-    manifest.files.forEach((file, k) => {
-      const path = `${SRC_ROOT}/${file.path}`;
-      pyodide.FS.mkdirTree(path.slice(0, path.lastIndexOf("/")));
-      const data = sources[k];
-      if (data) pyodide.FS.writeFile(path, data);
-    });
-    pyodide.runPython(
-      `import sys\nif ${JSON.stringify(SRC_ROOT)} not in sys.path: sys.path.insert(0, ${JSON.stringify(SRC_ROOT)})`,
-    );
-    return { module: pyodide.pyimport(manifest.entry.replace(/\.py$/, "")) as CurioWebModule };
-  });
+  const init: MainToWorker = {
+    type: "init",
+    manifest,
+    pyBase: new URL(siteUrl("py/"), globalThis.location.href).href,
+  };
+  w.postMessage(init);
+  await readyPromise;
 
-  const versions = JSON.parse(module.versions_json()) as PhysicsStatus["versions"];
-  setStatus({ state: "ready", versions });
-
-  return {
-    async simulate(seed, preset, action) {
-      // Yield once so the page can paint a "simulating" state before the synchronous run.
-      await new Promise((resolve) => setTimeout(resolve, 0));
-      let text: string;
-      try {
-        text = module.simulate_json(seed, preset, JSON.stringify(action));
-      } catch (e) {
-        throw new Error(errorText(e));
-      }
-      return parseReplay(JSON.parse(text) as unknown, `live simulation (seed ${seed}, ${preset})`);
+  const physics: Physics = {
+    get lastRunMs() {
+      return lastRunMs;
+    },
+    async simulate(seed, preset, action, options = {}) {
+      const id = nextId++;
+      const result = await new Promise<{ json: string; ms: number }>((resolve, reject) => {
+        if (worker !== w) {
+          reject(new Error("live physics is not running"));
+          return;
+        }
+        pending.set(id, { resolve, reject });
+        const msg: MainToWorker = {
+          type: "simulate",
+          id,
+          request: {
+            seed,
+            preset,
+            action,
+            hidden: options.hidden ?? false,
+            override: options.override ?? null,
+          },
+        };
+        w.postMessage(msg);
+      });
+      lastRunMs = result.ms;
+      return parseReplay(JSON.parse(result.json) as unknown, `live simulation (seed ${seed}, ${preset})`);
     },
   };
+  return physics;
 }

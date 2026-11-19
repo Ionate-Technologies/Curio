@@ -161,7 +161,7 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
 
       <h2>Where the models fail</h2>
       <p>
-        Contacts. The ticks under the chart's time axis mark frames where a collision began. In
+        Mostly at contacts. The ticks under the chart's time axis mark frames where a collision began. In
         these scenes the graph model's error stays small while objects fly or slide freely, then
         grows after collisions. If a collision is predicted slightly early, slightly late or with the
         wrong rebound, the predicted object leaves on a different path, and every later frame
@@ -480,7 +480,8 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
     min-width: 0;
   }
 
-  .tvc__field > label,
+  /* Not the radio labels inside the fieldset: as blocks they put each radio above its text. */
+  .tvc__field > label:not(.tvc__radio),
   .tvc__models legend {
     display: block;
     font-weight: 600;

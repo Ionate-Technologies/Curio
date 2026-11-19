@@ -2,11 +2,12 @@
 
     uv run python scripts/export_web_env.py
 
-The Playground page (apps/web/src/pages/playground.astro) runs the *same* scene generator and
-simulator as training, with Pymunk running in Pyodide. This script copies exactly the modules
-that `curio.data.replay` needs (and nothing that pulls in pygame or torch) into
-`apps/web/public/py/curio/`, and writes `apps/web/public/py/manifest.json`, which the browser
-loader (apps/web/src/lib/physics.ts) reads to know which files to fetch and which versions to pin.
+The live pages (apps/web/src/pages/playground.astro and what-if.astro) run the *same* scene
+generator and simulator as training, with Pymunk running in Pyodide inside a Web Worker.
+This script copies exactly the modules that `curio.data.replay` needs (and nothing that pulls
+in pygame or torch) into `apps/web/public/py/curio/`, and writes
+`apps/web/public/py/manifest.json`, which the browser loader (apps/web/src/lib/physics.ts and
+physics.worker.ts) reads to know which files to fetch and which versions to pin.
 
 The module set is found by following `import` statements from the entry modules below, so a new
 dependency of the environment is picked up automatically. The script stops if any copied module
@@ -14,8 +15,9 @@ imports something other than the standard library, numpy, pymunk or another copi
 module level; imports inside functions are allowed only if listed in `LAZY_IMPORTS` (they are
 never executed by the browser code).
 
-`apps/web/public/py/curio_web.py` (the small browser-side entry point) is hand-written and is not
-touched by this script, but it is listed in the manifest with its hash like the copied files.
+`apps/web/public/py/curio_web.py` (the small browser-side entry point: request parsing and the
+What-if property override) is hand-written and is not touched by this script, but it is listed
+in the manifest with its hash like the copied files, so re-run this script after editing it.
 
 Re-run this script whenever a file under packages/curio/curio/{env,data,utils} changes, and
 whenever the Pyodide or pymunk pin changes (see scripts/check_pyodide.md). The output is
@@ -205,7 +207,10 @@ def main() -> None:
         "files": files,
         "env": environment_constants(),
     }
-    (out / "manifest.json").write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+    # newline="\n": LF on every OS, so the manifest is byte-identical on Windows and Linux.
+    (out / "manifest.json").write_text(
+        json.dumps(manifest, indent=1) + "\n", encoding="utf-8", newline="\n"
+    )
     total = sum(int(f["bytes"]) for f in files)  # type: ignore[call-overload]
     print(f"wrote {len(files)} files ({total / 1024:.1f} KB) and manifest.json to {out}")
     for f in files:
