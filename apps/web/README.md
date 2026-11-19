@@ -1,8 +1,56 @@
-# curio.ionatetechnologies.com — website plan
+# curio.ionatetechnologies.com: website
 
-> **Status: plan only.** Nothing in this folder is implemented yet. This README fixes the
-> architecture, the data contract with the Python side, and which milestone unlocks each page,
-> so the site can be built page by page as the research produces results.
+> **Status:** built as a static Astro site and tested in Chromium. Implemented pages: Home,
+> Playground (recorded scenes plus live Pymunk in Pyodide), Truth vs Curio (pre-computed model
+> rollouts and an error-over-time chart), Guess the hidden mass, Results and the Research log.
+> **Not built:** the Watch Curio experiment page (Milestone 5 visualisation), the Download page
+> (Milestone 6), ONNX Runtime Web inference in the browser, the `apps/api` fallback (not needed:
+> see "Pyodide go/no-go") and hosting/DNS. Model predictions on the site are pre-computed on a
+> desktop machine by `scripts/export_site_data.py`; no model runs in the browser. The rest of
+> this README is the original plan, kept for the parts that are not built yet.
+
+## Development
+
+Run from `apps/web` (Node 24, pnpm):
+
+```bash
+pnpm install
+pnpm dev                 # local dev server
+pnpm check               # astro check (TypeScript strict, includes the tests)
+pnpm build               # static site in dist/
+pnpm preview             # serve dist/
+
+# Smoke tests (Playwright, Chromium). Build first; the config starts `astro preview` itself.
+pnpm exec playwright install chromium        # once
+pnpm test:e2e                                # all tests, including the live-physics one
+pnpm test:e2e --grep-invert @network         # offline: skips the Pyodide download test
+SCREENSHOTS=1 pnpm test:e2e --grep screenshot   # full-page screenshots to tests/screenshots/
+```
+
+Regenerate the data the site reads (from the repo root; every number on the site comes from
+these files):
+
+```bash
+uv run python scripts/export_site_data.py                  # replays, predictions, guess items, results.json
+uv run python scripts/export_site_data.py --only results   # just src/data/results.json
+uv run python scripts/export_site_data.py --active-learned results/active_learned/run2
+uv run python scripts/export_web_env.py    # public/py/: curio modules + manifest for live physics
+uv run python scripts/gen_palette.py       # src/lib/palette.ts from curio/env/viewer.py
+```
+
+Re-run `export_web_env.py` after any change under `curio/env`, `curio/data` or `curio/utils`,
+or to the Pyodide or pymunk pin; the browser loader checks file hashes and refuses stale files.
+`public/py/curio_web.py` is hand-written and must exist before that script runs.
+
+- Player API: top of `src/lib/player.ts`. Renderer: `src/lib/render.ts`. Loaders: `src/lib/replay.ts`.
+  Live physics: top of `src/lib/physics.ts`.
+- Layout primitives (CSS classes): top of `src/styles/global.css`.
+- Numbers: `<Metric key="dotted.key" digits={2} unit="px" />`, or `lookupNumber` / `formatNumber` from
+  `src/lib/results.ts` in frontmatter. A missing key fails the build. The shape of
+  `src/data/results.json` is documented in `src/data/README.md`.
+- Styles of pages whose markup is mostly built by a client script (Guess, Playground) are global
+  (`<style is:global>`) with a page prefix, because Astro scoping does not reach script-built
+  elements.
 
 ## Goals
 
@@ -18,7 +66,7 @@
 | Hosting | **Vercel** or **Cloudflare Pages** (either; free tier is enough) | Static hosting + preview deploys per PR. |
 | Domain | `CNAME curio -> <project>.vercel.app` (or `<project>.pages.dev`) in the `ionatetechnologies.com` DNS zone | Subdomain only; the main site is untouched. |
 | Model inference | **ONNX Runtime Web** (WASM backend, WebGPU when available) | Curio's world model exported to ONNX from PyTorch; runs client-side, so no GPU server. |
-| Ground truth physics | **Pymunk in Pyodide** — the *same* engine and version as training (`pymunk==7.3.1`) | Truth must come from the engine the model learned from, not a JS re-implementation. |
+| Ground truth physics | **Pymunk in Pyodide**: the *same* engine and version as training (`pymunk==7.3.1`) | Truth must come from the engine the model learned from, not a JS re-implementation. |
 | Fallback physics | **FastAPI** service in `apps/api` on a small AWS/GCP VM (the team has VPS budget there) | Used only if the Pyodide check fails (below). Runs `curio.env.simulate` and returns replay JSON. |
 | Pre-computed scenes | **Replay JSON** from `scripts/export_replay_json.py` | Instant load, no Python in the browser for passive pages. |
 | Rendering | **Canvas 2D at 60 fps**, colours from `curio/env/viewer.py` | 60 fps equals the recorded frame rate (dt = 1/120 s, every 2nd step recorded), so playback is real time. |
@@ -29,8 +77,14 @@
 Pyodide package, but PyPI ships `pymunk-7.3.1` wasm wheels for Pyodide's current ABI
 (`pyemscripten_2026_0`, Pyodide 314.x), so the exact pin installs with `micropip`. Under Node,
 Pyodide 314.0.8 reproduced a desktop drop test bit-for-bit and full Curio trajectories to within
-~1e-12 px. A real-browser run is still pending. **If the check fails**, the interactive pages
-call `apps/api` instead; everything else stays static.
+~1e-12 px. **Real-browser check (2026-11-19, go):** in headless Chromium 159 (Playwright), the
+Playground loaded Pyodide 314.0.8 from jsDelivr, installed pymunk 7.3.1 with micropip and
+simulated the dataset's push for scene `train`/seed 3; the result matched the exported replay
+exactly at the replay's 3 decimals (`tests/smoke.spec.ts`, tagged `@network`). A one-off
+full-precision comparison of the raw observations (`simulate(...).obs`, float64) for `train`
+seeds 3 and 23 and `ood_objects` seed 0 against a desktop (Windows, CPython 3.11) run found them
+bit-identical. Other browsers (Firefox, Safari, mobile) have not been checked. `apps/api` is
+therefore not built; it remains the fallback if a browser fails the check.
 
 Startup cost matters: Pyodide + numpy + pymunk is several MB. Load it lazily, only on pages that
 need live physics (Playground, Watch Curio experiment), and show the replay JSON immediately
@@ -82,7 +136,7 @@ site look the same:
 - Palette (object slot 0..5): `#e66101` orange, `#3b82f6` blue, `#16a34a` green, `#db2777` pink,
   `#eab308` yellow, `#7c3aed` violet. Background `#f8f7f4`; floor/walls/ceiling `#44403c`;
   ramps `#78716c`; outlines `#1c1917`; impulse arrow `#dc2626`. **Copy these from
-  `viewer.py` (`OBJECT_COLOURS` etc.) — never pick new ones.** Ideally generate a
+  `viewer.py` (`OBJECT_COLOURS` etc.); never pick new ones.** Ideally generate a
   `src/lib/palette.ts` from the Python constants in the export step.
 - Statics are lines `2 * 3 px` thick (Pymunk segment radius 3) with round caps.
 - Circles show a radius line for rotation; boxes are rotated squares.

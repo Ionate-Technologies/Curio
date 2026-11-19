@@ -1,0 +1,597 @@
+---
+/**
+ * Truth vs Curio: one recorded scene, a model's rollout drawn as ghosts over it, and the mean
+ * position error of every model per frame, computed in the browser from
+ * public/replays/<id>.json and public/predictions/<id>.json.
+ *
+ * Aggregate numbers in the text come from src/data/results.json (baselines section) through
+ * Metric / lookup; nothing is typed by hand.
+ */
+import Base from "../layouts/Base.astro";
+import ReplayPlayer from "../components/ReplayPlayer.astro";
+import Metric from "../components/Metric.astro";
+import { lookup } from "../lib/results";
+import { href } from "../lib/site";
+
+interface Row {
+  name: string;
+  label: string;
+  metrics: Record<string, number | null> | null;
+}
+
+/** Dotted key of a model's metrics on a baselines split, found by model name (not position). */
+function metricsKey(split: string, name: string): string {
+  const rows = lookup(`baselines.splits.${split}.models`) as Row[];
+  const i = rows.findIndex((r) => r.name === name);
+  if (i < 0) throw new Error(`results.json: baselines.splits.${split} has no "${name}" row`);
+  return `baselines.splits.${split}.models.${i}.metrics`;
+}
+
+function modelLabel(name: string): string {
+  const rows = lookup("baselines.splits.test_id.models") as Row[];
+  const row = rows.find((r) => r.name === name);
+  if (!row) throw new Error(`results.json: no baselines row "${name}"`);
+  return row.label;
+}
+
+const models = [
+  { name: "graph", label: modelLabel("graph"), style: "solid" },
+  { name: "mlp", label: modelLabel("mlp"), style: "dashed" },
+  { name: "constant_velocity", label: modelLabel("constant_velocity"), style: "dotted" },
+] as const;
+
+const id = {
+  graph: metricsKey("test_id", "graph"),
+  mlp: metricsKey("test_id", "mlp"),
+  cv: metricsKey("test_id", "constant_velocity"),
+  graphElast: metricsKey("test_ood_elasticity", "graph"),
+  oracle: metricsKey("test_id", "oracle"),
+};
+
+/** The longest rollout horizon of the eval protocol (the "@50" column). */
+const horizons = lookup("baselines.protocol.horizons") as number[];
+const horizon = horizons[horizons.length - 1];
+if (horizon === undefined) throw new Error("results.json: baselines.protocol.horizons is empty");
+const roll = `rollout@${horizon}`;
+const world = lookup("baselines.units.world") as number[];
+
+const rolloutStarts = (lookup("baselines.protocol.rollout_starts") as number[]).join(", ");
+const provenance = lookup("provenance") as {
+  git_commit: string | null;
+  git_dirty: boolean | null;
+  generated_at: string;
+};
+const baselineSources = (lookup("baselines.source") as string[]).join(", ");
+const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unknown";
+---
+
+<Base
+  title="Truth vs Curio"
+  description="One recorded scene next to the rollouts of Curio's learned graph dynamics model and two baselines, with the position error per frame."
+>
+  <div class="container tvc">
+    <header class="prose">
+      <p class="eyebrow">Milestone 3: first world model</p>
+      <h1>Truth vs Curio</h1>
+      <p class="lead">
+        The filled shapes are the recorded motion. The outlines are what a model predicts for the
+        same push. Pick a scene and a model, then scrub through the frames to see where the two part
+        ways.
+      </p>
+    </header>
+
+    <section class="section tvc__stage" aria-labelledby="tvc-scene-title">
+      <h2 id="tvc-scene-title" class="visually-hidden">Scene and prediction</h2>
+
+      <div class="tvc__controls">
+        <div class="tvc__field">
+          <label for="tvc-scene">Scene</label>
+          <select id="tvc-scene" disabled>
+            <option>Loading scenes...</option>
+          </select>
+          <p class="tvc__scene-info muted" id="tvc-scene-info" aria-live="polite"></p>
+        </div>
+
+        <fieldset class="tvc__field tvc__models" id="tvc-models">
+          <legend>Prediction drawn on the scene</legend>
+          {
+            models.map((m) => (
+              <label class="tvc__radio">
+                <input type="radio" name="tvc-model" value={m.name} checked={m.name === "graph"} />
+                <svg width="28" height="10" viewBox="0 0 28 10" aria-hidden="true">
+                  <line
+                    x1="1"
+                    x2="27"
+                    y1="5"
+                    y2="5"
+                    class:list={["tvc__swatch", `tvc__swatch--${m.style}`]}
+                    style={`stroke: var(--tvc-${m.name})`}
+                  />
+                </svg>
+                <span>{m.label}</span>
+              </label>
+            ))
+          }
+          <label class="tvc__radio">
+            <input type="radio" name="tvc-model" value="none" />
+            <span>None (truth only)</span>
+          </label>
+        </fieldset>
+      </div>
+
+      <ReplayPlayer id="tvc-player" label="Recorded scene with a model's predicted positions drawn as outlines">
+        Filled shapes: the recorded (true) motion and its path so far. Faded outlines and paths in the
+        same colour: the selected model's prediction, drawn with that model's line style (solid,
+        dashed or dotted). The red arrow at frame 0 is the push.
+      </ReplayPlayer>
+
+      <figure class="tvc__chart">
+        <figcaption>
+          <h3>Mean position error per frame, all three models</h3>
+          <p class="muted">
+            For each frame: the distance between each object's predicted and true centre, averaged
+            over the objects, in px (the room is {world[0]} by {world[1]} px). Computed in your browser from the
+            same files the player shows. The dark vertical line follows the player; click or drag
+            on the chart to move it.
+          </p>
+        </figcaption>
+        <div id="tvc-chart" class="tvc__chart-body">
+          <p class="muted">Loading...</p>
+        </div>
+        <noscript><p class="note">The chart needs JavaScript.</p></noscript>
+      </figure>
+      <p id="tvc-status" class="tvc__status" role="status" hidden></p>
+    </section>
+
+    <section class="section prose" aria-labelledby="tvc-what">
+      <h2 id="tvc-what">What you are seeing</h2>
+      <p>
+        Each model is given the first observed frames and the push, and nothing else. From then on it
+        predicts every frame from its own previous prediction, never from the truth, so a small error
+        early on is carried into every later frame and errors compound. Models in this version do not
+        predict rotation, so each outline keeps the angle it had in the last observed frame.
+      </p>
+      <p>
+        <strong>{models[0].label}</strong> is Curio's Milestone 3 world model: a message-passing
+        network over objects, ramps and walls. The <strong>{models[1].label}</strong> is a learned
+        baseline that sees all objects as one flat vector. <strong>{models[2].label}</strong> is not
+        learned at all: it keeps every object moving with its last observed velocity, the floor any
+        model must beat. None of them sees mass, friction or elasticity.
+      </p>
+
+      <h2>Where the models fail</h2>
+      <p>
+        Contacts. The ticks under the chart's time axis mark frames where a collision began. In
+        these scenes the graph model's error stays small while objects fly or slide freely, then
+        grows after collisions. If a collision is predicted slightly early, slightly late or with the
+        wrong rebound, the predicted object leaves on a different path, and every later frame
+        inherits that difference. Constant velocity ignores gravity and walls entirely, so its error
+        grows from the first predicted frame.
+      </p>
+      <p>
+        Over the whole in-distribution test split (<Metric key="baselines.splits.test_id.n" digits={0} />
+        experiments), the mean position error {horizon} frames into a rollout is
+        <Metric key={`${id.graph}.${roll}`} digits={1} unit="px" /> for the graph model,
+        <Metric key={`${id.mlp}.${roll}`} digits={1} unit="px" /> for the MLP and
+        <Metric key={`${id.cv}.${roll}`} digits={1} unit="px" /> for constant velocity. The graph
+        model's contact-event F1 is <Metric key={`${id.graph}.contact_f1`} digits={2} />; the oracle,
+        which re-runs the true engine with the true properties, scores
+        <Metric key={`${id.oracle}.contact_f1`} digits={2} />. On scenes with bouncier objects than in
+        training (the elasticity out-of-distribution split), its {horizon}-frame error rises to
+        <Metric key={`${id.graphElast}.${roll}`} digits={1} unit="px" />.
+      </p>
+
+      <aside class="note caveat">
+        <p><strong>Read the chart with care.</strong></p>
+        <ul>
+          <li>
+            The chart shows one scene, rolled out from frame 0. The averages above come from the
+            evaluation protocol, which starts rollouts at frames {rolloutStarts} and averages over
+            thousands of experiments. The two are not directly comparable.
+          </li>
+          <li>
+            These scenes were picked by a fixed rule that requires several collisions, so they are
+            not a random sample of the test data. They were not used in training.
+          </li>
+          <li>
+            Each model was trained once, with one training seed. Differences between runs of the
+            same model are not measured here.
+          </li>
+        </ul>
+      </aside>
+
+      <p class="muted tvc__provenance">
+        Data: scenes and predictions exported by <code>scripts/export_site_data.py</code>; the model
+        checkpoints are listed below once a scene loads. Aggregate numbers from
+        <code>{baselineSources}</code>, exported at commit <code>{commit}</code>{
+          provenance.git_dirty ? " (with uncommitted changes)" : ""
+        } on <time datetime={provenance.generated_at}>{provenance.generated_at}</time>. See
+        <a href={href("/results/")}>Results</a> for every split.
+        <span id="tvc-checkpoints"></span>
+      </p>
+    </section>
+  </div>
+</Base>
+
+<script>
+  import { getPlayer } from "../lib/player";
+  import {
+    loadPredictions,
+    loadReplay,
+    loadReplayIndex,
+    type PredictionsV1,
+    type ReplayIndexEntry,
+    type ReplayV1,
+  } from "../lib/replay";
+  import {
+    CANVAS_DASH,
+    ErrorOverTimeChart,
+    type ErrorSeries,
+    type LineStyle,
+    meanOf,
+    meanPositionError,
+  } from "../components/charts/ErrorOverTime";
+
+  const MODEL_STYLE: Record<string, LineStyle> = {
+    graph: "solid",
+    mlp: "dashed",
+    constant_velocity: "dotted",
+  };
+  const FALLBACK_STYLES: LineStyle[] = ["solid", "dashed", "dotted"];
+  const DEFAULT_SCENE = "train-3";
+
+  const PRESET_TEXT: Record<string, string> = {
+    train:
+      "Drawn from the training distribution; this exact scene was not in the training or validation data.",
+    ood_mass: "Out of distribution: objects are heavier than any in training.",
+    ood_friction: "Out of distribution: friction is higher than any in training.",
+    ood_elasticity: "Out of distribution: objects are bouncier than any in training.",
+    ood_objects:
+      "Out of distribution: more objects than any training scene. The MLP's input slots for the extra objects were never trained.",
+  };
+
+  const select = document.getElementById("tvc-scene") as HTMLSelectElement;
+  const sceneInfo = document.getElementById("tvc-scene-info") as HTMLElement;
+  const status = document.getElementById("tvc-status") as HTMLElement;
+  const checkpoints = document.getElementById("tvc-checkpoints") as HTMLElement;
+  const chartRoot = document.getElementById("tvc-chart") as HTMLElement;
+  const radios = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[name="tvc-model"]'),
+  );
+
+  async function main(): Promise<void> {
+    const player = await getPlayer("tvc-player");
+    const chart = new ErrorOverTimeChart(chartRoot, {
+      title: "Mean position error per frame",
+      onSeek: (frame) => {
+        player.pause();
+        player.setFrame(frame);
+      },
+    });
+    player.onFrame(({ frame }) => chart.setCursor(frame));
+
+    let entries: ReplayIndexEntry[] = [];
+    let current: { replay: ReplayV1; preds: PredictionsV1 } | null = null;
+    let loadToken = 0;
+
+    function showStatus(text: string | null, error = false): void {
+      status.hidden = text === null;
+      status.textContent = text ?? "";
+      status.dataset.kind = error ? "error" : "info";
+    }
+
+    function styleOf(name: string, k: number): LineStyle {
+      return MODEL_STYLE[name] ?? FALLBACK_STYLES[k % FALLBACK_STYLES.length] ?? "solid";
+    }
+
+    function selectedModel(): string {
+      return radios.find((r) => r.checked)?.value ?? "graph";
+    }
+
+    function plural(n: number, word: string): string {
+      return `${n} ${word}${n === 1 ? "" : "s"}`;
+    }
+
+    function sceneLabel(e: ReplayIndexEntry): string {
+      const parts = [plural(e.n_objects, "object")];
+      if (e.n_ramps !== undefined) parts.push(e.n_ramps === 0 ? "no ramp" : plural(e.n_ramps, "ramp"));
+      const kind = e.preset === "train" ? "Training distribution" : `OOD ${e.preset.replace(/^ood_/, "")}`;
+      return `${kind}, seed ${e.seed}: ${parts.join(", ")}`;
+    }
+
+    function updateUrl(): void {
+      try {
+        const url = new URL(location.href);
+        url.searchParams.set("scene", select.value);
+        url.searchParams.set("model", selectedModel());
+        history.replaceState(null, "", url);
+      } catch {
+        // Not essential (e.g. sandboxed previews).
+      }
+    }
+
+    function applyGhosts(): void {
+      if (!current) return;
+      const name = selectedModel();
+      const k = current.preds.models.findIndex((m) => m.name === name);
+      const model = current.preds.models[k];
+      if (!model) {
+        player.setGhosts([]);
+        return;
+      }
+      const dash = CANVAS_DASH[styleOf(model.name, k)];
+      player.setGhosts(model.members.map((frames) => ({ frames, dash })));
+    }
+
+    function updateModelAvailability(preds: PredictionsV1): void {
+      for (const r of radios) {
+        if (r.value === "none") continue;
+        r.disabled = !preds.models.some((m) => m.name === r.value);
+      }
+      const chosen = radios.find((r) => r.checked);
+      if (chosen?.disabled) {
+        const first = radios.find((r) => !r.disabled);
+        if (first) first.checked = true;
+      }
+    }
+
+    async function showScene(id: string): Promise<void> {
+      const entry = entries.find((e) => e.id === id);
+      if (!entry) return;
+      const token = ++loadToken;
+      current = null;
+      player.setReplay(null);
+      chart.setData(null);
+      showStatus(null);
+      const text = PRESET_TEXT[entry.preset] ?? "";
+      const facts: string[] = [];
+      if (entry.contact_onsets !== undefined) facts.push(
+          `${plural(entry.contact_onsets, "contact onset")} in this recording (an object starting to touch another object, a ramp or a wall).`,
+        );
+      sceneInfo.textContent = [text, ...facts].join(" ");
+      try {
+        const replay = await loadReplay(entry.file);
+        const preds = await loadPredictions(`predictions/${entry.id}.json`, replay);
+        if (token !== loadToken) return;
+        if (preds.replay !== entry.id) {
+          throw new Error(`predictions/${entry.id}.json belongs to replay "${preds.replay}"`);
+        }
+        current = { replay, preds };
+        updateModelAvailability(preds);
+        player.setReplay(replay);
+        applyGhosts();
+
+        const series: ErrorSeries[] = preds.models.map((m, k) => ({
+          name: m.name,
+          label: m.label,
+          colour: `var(--tvc-${m.name}, var(--text))`,
+          style: styleOf(m.name, k),
+          values: meanOf(m.members.map((frames) => meanPositionError(replay.frames, frames))),
+        }));
+        const markers = Array.from(new Set(replay.contacts.map(([f]) => f))).sort((a, b) => a - b);
+        chart.setData({ series, history: preds.history, markers, unit: "px" });
+        chart.setCursor(player.getFrame());
+
+        const cps = (preds as PredictionsV1 & {
+          checkpoints?: Record<string, { path?: string; step?: number }>;
+        }).checkpoints;
+        checkpoints.textContent = cps
+          ? ` Checkpoints for this scene: ${Object.entries(cps)
+              .map(([name, c]) => `${name} ${c.path ?? "?"}${c.step !== undefined ? ` (step ${c.step})` : ""}`)
+              .join("; ")}.`
+          : "";
+      } catch (e) {
+        if (token !== loadToken) return;
+        const message = e instanceof Error ? e.message : String(e);
+        player.setMessage(`This scene could not be loaded. ${message}`, "error");
+        chartRoot.replaceChildren();
+        showStatus(`The error chart could not be drawn. ${message}`, true);
+      }
+    }
+
+    // Initial model from the URL, if valid.
+    const params = new URLSearchParams(location.search);
+    const wantModel = params.get("model");
+    const wantRadio = radios.find((r) => r.value === wantModel);
+    if (wantRadio) wantRadio.checked = true;
+
+    for (const r of radios) {
+      r.addEventListener("change", () => {
+        applyGhosts();
+        updateUrl();
+      });
+    }
+
+    try {
+      const index = await loadReplayIndex();
+      entries = index.replays;
+      if (entries.length === 0) throw new Error("replays/index.json lists no scenes");
+      const groups = new Map<string, ReplayIndexEntry[]>();
+      for (const e of entries) {
+        const key = e.preset === "train" ? "Training distribution" : "Out of distribution";
+        groups.set(key, [...(groups.get(key) ?? []), e]);
+      }
+      select.replaceChildren();
+      for (const [label, list] of groups) {
+        const og = document.createElement("optgroup");
+        og.label = label;
+        for (const e of list) og.append(new Option(sceneLabel(e), e.id));
+        select.append(og);
+      }
+      const wantScene = params.get("scene");
+      const start =
+        entries.find((e) => e.id === wantScene)?.id ??
+        entries.find((e) => e.id === DEFAULT_SCENE)?.id ??
+        entries[0]?.id ??
+        "";
+      select.value = start;
+      select.disabled = false;
+      select.addEventListener("change", () => {
+        updateUrl();
+        void showScene(select.value);
+      });
+      await showScene(start);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      player.setMessage(`The scene list could not be loaded. ${message}`, "error");
+      chartRoot.replaceChildren();
+      showStatus(`The scene list could not be loaded. ${message}`, true);
+    }
+  }
+
+  void main();
+</script>
+
+<style>
+  .tvc {
+    /* Model line colours: validated categorical slots (distinct under colour-vision deficiency);
+       each model also has its own line style. */
+    --tvc-graph: #2a78d6;
+    --tvc-mlp: #eb6834;
+    --tvc-constant_velocity: #1baf7a;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .tvc {
+      --tvc-graph: #3987e5;
+      --tvc-mlp: #d95926;
+      --tvc-constant_velocity: #199e70;
+    }
+  }
+
+  .tvc__stage {
+    max-width: 52rem;
+    margin-top: var(--space-6);
+  }
+
+  .tvc__stage > * + * {
+    margin-top: var(--space-5);
+  }
+
+  .tvc__controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4) var(--space-6);
+    align-items: flex-start;
+  }
+
+  .tvc__field {
+    flex: 1 1 18rem;
+    min-width: 0;
+  }
+
+  .tvc__field > label,
+  .tvc__models legend {
+    display: block;
+    font-weight: 600;
+    font-size: 0.95rem;
+    margin-bottom: var(--space-2);
+    padding: 0;
+  }
+
+  .tvc__field select {
+    width: 100%;
+    max-width: 100%;
+    min-height: 2.5rem;
+    padding: 0.3rem 0.6rem;
+    font: inherit;
+    font-size: 0.95rem;
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+  }
+
+  .tvc__scene-info {
+    margin-top: var(--space-2);
+    font-size: 0.9rem;
+    min-height: 1.4em;
+  }
+
+  .tvc__models {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .tvc__models legend {
+    width: 100%;
+    float: left;
+  }
+
+  .tvc__radio {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-height: 2.25rem;
+    font-size: 0.95rem;
+    cursor: pointer;
+  }
+
+  .tvc__radio input {
+    margin: 0;
+    width: 1.05rem;
+    height: 1.05rem;
+    accent-color: var(--text);
+  }
+
+  .tvc__radio:has(input:disabled) {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  .tvc__swatch {
+    stroke-width: 2.5;
+  }
+
+  .tvc__swatch--dashed {
+    stroke-dasharray: 7 4;
+  }
+
+  .tvc__swatch--dotted {
+    stroke-dasharray: 1.5 4;
+    stroke-linecap: round;
+  }
+
+  .tvc__chart {
+    margin: var(--space-6) 0 0;
+    padding: var(--space-4) var(--space-4) var(--space-3);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .tvc__chart figcaption h3 {
+    font-size: 1.05rem;
+  }
+
+  .tvc__chart figcaption p {
+    margin-top: var(--space-2);
+    font-size: 0.9rem;
+  }
+
+  .tvc__chart-body {
+    margin-top: var(--space-4);
+  }
+
+  .tvc__status[data-kind="error"] {
+    color: var(--error);
+  }
+
+  .tvc__provenance {
+    font-size: 0.85rem;
+  }
+
+  .tvc__provenance code {
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 30rem) {
+    .tvc__chart {
+      padding-inline: var(--space-3);
+    }
+  }
+</style>

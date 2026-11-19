@@ -1,0 +1,69 @@
+---
+/**
+ * Provenance footnote for one section of the Results page: the source eval files plus the git
+ * commit and time of the export that copied them into src/data/results.json.
+ *
+ *   <Provenance section="m4" />   (reads provenance.sections.<section>.source)
+ *
+ * The default slot adds section-specific details (seeds, scene counts) before the sources.
+ */
+import { lookup } from "../../lib/results";
+import { REPO_URL } from "../../lib/site";
+
+interface Props {
+  section: string;
+}
+
+const { section } = Astro.props;
+
+const sourcesRaw = lookup(`provenance.sections.${section}.source`);
+if (!Array.isArray(sourcesRaw) || !sourcesRaw.every((s) => typeof s === "string")) {
+  throw new Error(`results.json: provenance.sections.${section}.source is not a list of strings`);
+}
+const sources = sourcesRaw as string[];
+const commit = lookup("provenance.git_commit");
+const dirty = lookup("provenance.git_dirty");
+const generatedAt = lookup("provenance.generated_at");
+const generator = lookup("provenance.generator");
+if (typeof generatedAt !== "string" || typeof generator !== "string") {
+  throw new Error("results.json: provenance.generated_at and provenance.generator must be strings");
+}
+const commitText = typeof commit === "string" ? commit.slice(0, 7) : null;
+const when = new Date(generatedAt);
+const whenText = Number.isNaN(when.getTime())
+  ? generatedAt
+  : `${when.toISOString().slice(0, 16).replace("T", " ")} UTC`;
+const hasDetails = Astro.slots.has("default");
+---
+
+<aside class="provenance" aria-label="Provenance">
+  {hasDetails && <p><slot /></p>}
+  <p>
+    Source: {sources.map((s, k) => <>{k > 0 && ", "}<code>{s}</code></>)}. Copied into the site by <code
+      >{generator}</code
+    > at commit {commitText ? <a href={`${REPO_URL}/commit/${String(commit)}`}><code>{commitText}</code></a> : "unknown"}{dirty === true && " (with uncommitted changes in the working tree)"} on <time datetime={generatedAt}>{whenText}</time>.
+  </p>
+</aside>
+
+<style>
+  .provenance {
+    margin-top: var(--space-5);
+    padding-top: var(--space-3);
+    border-top: 1px solid var(--border);
+    font-size: 0.85rem;
+    color: var(--muted);
+    max-width: var(--measure);
+  }
+
+  .provenance > * + * {
+    margin-top: var(--space-2);
+  }
+
+  .provenance a {
+    color: var(--muted);
+  }
+
+  code {
+    overflow-wrap: anywhere;
+  }
+</style>

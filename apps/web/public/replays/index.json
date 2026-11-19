@@ -1,0 +1,177 @@
+{
+ "version": 1,
+ "replays": [
+  {
+   "id": "train-23",
+   "seed": 23,
+   "preset": "train",
+   "file": "replays/train-23.json",
+   "n_objects": 2,
+   "n_ramps": 2,
+   "pushed_object": 1,
+   "contact_onsets": 8,
+   "object_collisions": 3
+  },
+  {
+   "id": "train-60",
+   "seed": 60,
+   "preset": "train",
+   "file": "replays/train-60.json",
+   "n_objects": 2,
+   "n_ramps": 0,
+   "pushed_object": 1,
+   "contact_onsets": 7,
+   "object_collisions": 1
+  },
+  {
+   "id": "train-1",
+   "seed": 1,
+   "preset": "train",
+   "file": "replays/train-1.json",
+   "n_objects": 3,
+   "n_ramps": 1,
+   "pushed_object": 2,
+   "contact_onsets": 9,
+   "object_collisions": 2
+  },
+  {
+   "id": "train-12",
+   "seed": 12,
+   "preset": "train",
+   "file": "replays/train-12.json",
+   "n_objects": 3,
+   "n_ramps": 0,
+   "pushed_object": 2,
+   "contact_onsets": 18,
+   "object_collisions": 3
+  },
+  {
+   "id": "train-19",
+   "seed": 19,
+   "preset": "train",
+   "file": "replays/train-19.json",
+   "n_objects": 3,
+   "n_ramps": 1,
+   "pushed_object": 1,
+   "contact_onsets": 10,
+   "object_collisions": 1
+  },
+  {
+   "id": "train-3",
+   "seed": 3,
+   "preset": "train",
+   "file": "replays/train-3.json",
+   "n_objects": 4,
+   "n_ramps": 0,
+   "pushed_object": 2,
+   "contact_onsets": 16,
+   "object_collisions": 2
+  },
+  {
+   "id": "train-4",
+   "seed": 4,
+   "preset": "train",
+   "file": "replays/train-4.json",
+   "n_objects": 4,
+   "n_ramps": 2,
+   "pushed_object": 3,
+   "contact_onsets": 19,
+   "object_collisions": 3
+  },
+  {
+   "id": "train-7",
+   "seed": 7,
+   "preset": "train",
+   "file": "replays/train-7.json",
+   "n_objects": 4,
+   "n_ramps": 1,
+   "pushed_object": 2,
+   "contact_onsets": 20,
+   "object_collisions": 3
+  },
+  {
+   "id": "ood-elasticity-0",
+   "seed": 0,
+   "preset": "ood_elasticity",
+   "file": "replays/ood-elasticity-0.json",
+   "n_objects": 4,
+   "n_ramps": 1,
+   "pushed_object": 2,
+   "contact_onsets": 11,
+   "object_collisions": 1
+  },
+  {
+   "id": "ood-friction-1",
+   "seed": 1,
+   "preset": "ood_friction",
+   "file": "replays/ood-friction-1.json",
+   "n_objects": 3,
+   "n_ramps": 1,
+   "pushed_object": 2,
+   "contact_onsets": 10,
+   "object_collisions": 3
+  },
+  {
+   "id": "ood-mass-1",
+   "seed": 1,
+   "preset": "ood_mass",
+   "file": "replays/ood-mass-1.json",
+   "n_objects": 3,
+   "n_ramps": 1,
+   "pushed_object": 2,
+   "contact_onsets": 9,
+   "object_collisions": 2
+  },
+  {
+   "id": "ood-objects-0",
+   "seed": 0,
+   "preset": "ood_objects",
+   "file": "replays/ood-objects-0.json",
+   "n_objects": 6,
+   "n_ramps": 1,
+   "pushed_object": 3,
+   "contact_onsets": 27,
+   "object_collisions": 3
+  }
+ ],
+ "selection": {
+  "rule": "scan seeds upward from 0 per preset; keep a scene if it has at least 5 contact onsets and at least 1 object-object collision, filling a train quota by object count and ramp; one scene per OOD preset",
+  "train_quota": [
+   {
+    "n_objects": 2,
+    "has_ramp": false,
+    "count": 1
+   },
+   {
+    "n_objects": 2,
+    "has_ramp": true,
+    "count": 1
+   },
+   {
+    "n_objects": 3,
+    "has_ramp": false,
+    "count": 1
+   },
+   {
+    "n_objects": 3,
+    "has_ramp": true,
+    "count": 2
+   },
+   {
+    "n_objects": 4,
+    "has_ramp": false,
+    "count": 1
+   },
+   {
+    "n_objects": 4,
+    "has_ramp": true,
+    "count": 2
+   }
+  ],
+  "excluded_seeds_of_splits": [
+   "train",
+   "val"
+  ]
+ },
+ "generator": "scripts/export_site_data.py"
+}

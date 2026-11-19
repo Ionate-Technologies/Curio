@@ -1,0 +1,82 @@
+---
+/** One research log post, rendered from src/content/log/<id>.md. */
+import { getCollection, render, type CollectionEntry } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import { href } from "../../lib/site";
+
+export async function getStaticPaths() {
+  const posts = (await getCollection("log")).sort(
+    (a, b) => a.data.date.getTime() - b.data.date.getTime() || a.id.localeCompare(b.id),
+  );
+  return posts.map((post, k) => ({
+    params: { slug: post.id },
+    props: { post, prev: posts[k - 1] ?? null, next: posts[k + 1] ?? null },
+  }));
+}
+
+interface Props {
+  post: CollectionEntry<"log">;
+  prev: CollectionEntry<"log"> | null;
+  next: CollectionEntry<"log"> | null;
+}
+
+const { post, prev, next } = Astro.props;
+const { Content } = await render(post);
+const dateText = post.data.date.toLocaleDateString("en-GB", {
+  year: "numeric",
+  month: "long",
+  day: "numeric",
+  timeZone: "UTC",
+});
+---
+
+<Base title={post.data.title} description={post.data.summary}>
+  <div class="container">
+    <article class="prose post">
+      <p class="eyebrow"><a href={href("/log/")}>Research log</a></p>
+      <h1>{post.data.title}</h1>
+      <p class="muted">
+        <time datetime={post.data.date.toISOString().slice(0, 10)}>{dateText}</time>
+      </p>
+      <p class="lead">{post.data.summary}</p>
+      <hr />
+      <Content />
+    </article>
+
+    <nav class="prose post-nav" aria-label="More posts">
+      {
+        prev && (
+          <p>
+            Earlier: <a href={href(`/log/${prev.id}/`)}>{prev.data.title}</a>
+          </p>
+        )
+      }
+      {
+        next && (
+          <p>
+            Later: <a href={href(`/log/${next.id}/`)}>{next.data.title}</a>
+          </p>
+        )
+      }
+      <p>
+        <a href={href("/log/")}>All posts</a> · <a href={href("/results/")}>Results</a>
+      </p>
+    </nav>
+  </div>
+</Base>
+
+<style>
+  .post-nav {
+    margin-top: var(--space-7);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--border);
+  }
+
+  .post-nav > * + * {
+    margin-top: var(--space-2);
+  }
+
+  .post :global(h2) {
+    font-size: 1.3rem;
+  }
+</style>

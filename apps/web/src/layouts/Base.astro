@@ -1,0 +1,102 @@
+---
+/**
+ * Base page layout: head (meta, Open Graph), skip link, header nav, main, footer.
+ *
+ * Props:
+ *   title        page title; rendered as "<title> | Curio" (the home page passes no title)
+ *   description  meta and Open Graph description (defaults to the site description)
+ *
+ * <main> is full width; wrap page content in <div class="container"> and use .prose for text.
+ * A named slot "head" adds extra tags to <head>.
+ */
+import "../styles/global.css";
+import {
+  href,
+  LICENSE_NAME,
+  LICENSE_URL,
+  NAV,
+  ORG_NAME,
+  ORG_URL,
+  REPO_URL,
+  SITE_DESCRIPTION,
+  SITE_NAME,
+} from "../lib/site";
+import { OBJECT_COLOURS } from "../lib/palette";
+
+interface Props {
+  title?: string;
+  description?: string;
+}
+
+const { title, description = SITE_DESCRIPTION } = Astro.props;
+const fullTitle = title ? `${title} | ${SITE_NAME}` : `${SITE_NAME}: a world model that runs its own experiments`;
+const canonical = new URL(Astro.url.pathname, Astro.site ?? Astro.url);
+
+const current = Astro.url.pathname.replace(/\/+$/, "") || "/";
+function isCurrent(path: string): boolean {
+  const target = href(path).replace(/\/+$/, "") || "/";
+  return target === current;
+}
+const markColours = OBJECT_COLOURS.slice(0, 3);
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={href("/favicon.svg")} type="image/svg+xml" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#1c1917" media="(prefers-color-scheme: dark)" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content={SITE_NAME} />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta name="twitter:card" content="summary" />
+    <slot name="head" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="site-header">
+      <div class="container site-header__inner">
+        <a class="site-title" href={href("/")}>
+          <span class="site-title__mark" aria-hidden="true">
+            {markColours.map((c) => <span style={`background:${c}`} />)}
+          </span>
+          {SITE_NAME}
+        </a>
+        <nav class="site-nav" aria-label="Main">
+          <ul>
+            {
+              NAV.map((item) => (
+                <li>
+                  <a href={href(item.href)} aria-current={isCurrent(item.href) ? "page" : undefined}>
+                    {item.label}
+                  </a>
+                </li>
+              ))
+            }
+          </ul>
+        </nav>
+      </div>
+    </header>
+    <main id="main" tabindex="-1">
+      <slot />
+    </main>
+    <footer class="site-footer">
+      <div class="container site-footer__inner">
+        <p>
+          {SITE_NAME} is an open research project by <a href={ORG_URL}>{ORG_NAME}</a>.
+        </p>
+        <p>
+          Code on <a href={REPO_URL}>GitHub</a>, licensed under <a href={LICENSE_URL}>{LICENSE_NAME}</a>.
+        </p>
+      </div>
+    </footer>
+  </body>
+</html>

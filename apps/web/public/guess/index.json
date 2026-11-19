@@ -1,0 +1,48 @@
+{
+ "version": 1,
+ "items": [
+  {
+   "id": "multi-test-id-2",
+   "file": "guess/multi-test-id-2.json"
+  },
+  {
+   "id": "multi-test-id-4",
+   "file": "guess/multi-test-id-4.json"
+  },
+  {
+   "id": "multi-test-id-5",
+   "file": "guess/multi-test-id-5.json"
+  },
+  {
+   "id": "multi-test-id-7",
+   "file": "guess/multi-test-id-7.json"
+  },
+  {
+   "id": "multi-test-id-12",
+   "file": "guess/multi-test-id-12.json"
+  },
+  {
+   "id": "multi-test-id-18",
+   "file": "guess/multi-test-id-18.json"
+  },
+  {
+   "id": "multi-test-id-23",
+   "file": "guess/multi-test-id-23.json"
+  },
+  {
+   "id": "multi-test-id-24",
+   "file": "guess/multi-test-id-24.json"
+  }
+ ],
+ "split": "multi_test_id",
+ "model": "runs/ctx_imp/best.pt",
+ "model_step": 2000,
+ "budgets": [
+  1,
+  5,
+  10
+ ],
+ "selection": "first 8 scenes of multi_test_id in row order with at least 3 objects whose experiment 0 has at least 5 contact onsets and 1 object-object collision",
+ "estimate": "mass per object = LatentDynamics.mass_estimate(z) with z inferred from the first B stored experiments of the scene (scripts/eval_context.py protocol); experiment 0 is the one shown",
+ "generator": "scripts/export_site_data.py"
+}

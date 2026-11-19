@@ -1,0 +1,485 @@
+---
+/**
+ * Build-time line chart as inline SVG (no client JS).
+ *
+ *   <LineChart id="m4-probe" title="..." desc="..." series={[...]} xLabel="..." yLabel="..." />
+ *
+ * Each series has a colour, a dash pattern and a marker shape, so series stay distinct without
+ * colour. Optional interval bands (lo/hi on points) and reference lines. The legend is HTML
+ * above the plot so it wraps on small screens. Every value is repeated in a table inside a
+ * <details> element below the chart. The default slot becomes the figure caption.
+ */
+import { formatNumber } from "../../lib/results";
+import {
+  type ChartSeries,
+  type RefLine,
+  DASHES,
+  MARKERS,
+  N_STYLES,
+  linear,
+  markerIsOpen,
+  markerPath,
+  niceTicks,
+  tickDigits,
+} from "./scale";
+
+interface Props {
+  id: string;
+  /** Short title, read by screen readers as the image name and shown above the plot. */
+  title: string;
+  /** One or two sentences describing what the chart shows. */
+  desc: string;
+  series: readonly ChartSeries[];
+  xLabel: string;
+  yLabel: string;
+  /** X tick positions; default: every distinct x in the data. */
+  xTicks?: readonly number[];
+  /** Force the y range to include these values. */
+  yMin?: number;
+  yMax?: number;
+  /** Show y values as percentages (values are fractions). */
+  yPercent?: boolean;
+  /** Digits after the decimal point in the table (after the percent conversion). */
+  valueDigits?: number;
+  refLines?: readonly RefLine[];
+  /** Draw lo/hi bands (default true). */
+  bands?: boolean;
+  /** Header of the first table column (default xLabel). */
+  xHeader?: string;
+  /** Label of the band in the table ("95% CI"). */
+  bandLabel?: string;
+}
+
+const {
+  id,
+  title,
+  desc,
+  series,
+  xLabel,
+  yLabel,
+  xTicks,
+  yMin,
+  yMax,
+  yPercent = false,
+  valueDigits = 2,
+  refLines = [],
+  bands = true,
+  xHeader = xLabel,
+  bandLabel = "95% CI",
+} = Astro.props;
+
+const W = 400;
+const H = 260;
+const M = { l: 52, r: 14, t: 12, b: 44 };
+
+const xs = new Set<number>();
+const ys: number[] = [];
+for (const s of series) {
+  for (const p of s.points) {
+    xs.add(p.x);
+    if (p.y !== null) ys.push(p.y);
+    if (bands && p.lo != null && p.hi != null) ys.push(p.lo, p.hi);
+  }
+}
+const xVals = [...xs].sort((a, b) => a - b);
+let x0 = xVals[0] ?? 0;
+let x1 = xVals[xVals.length - 1] ?? 1;
+for (const r of refLines) {
+  if (r.kind === "h") ys.push(r.y);
+  else {
+    ys.push(x0, x1);
+  }
+}
+if (yMin !== undefined) ys.push(yMin);
+if (yMax !== undefined) ys.push(yMax);
+let lo = ys.length ? Math.min(...ys) : 0;
+let hi = ys.length ? Math.max(...ys) : 1;
+const yTicks = niceTicks(lo, hi, 5);
+lo = yTicks[0] ?? lo;
+hi = yTicks[yTicks.length - 1] ?? hi;
+if (x0 === x1) {
+  x0 -= 1;
+  x1 += 1;
+}
+// Every data x is a tick unless that would crowd the axis; then use rounded ticks inside the range.
+const xt = xTicks ?? (xVals.length > 11 ? niceTicks(x0, x1, 5).filter((v) => v >= x0 - 1e-9 && v <= x1 + 1e-9) : xVals);
+
+const sx = linear(x0, x1, M.l, W - M.r);
+const sy = linear(lo, hi, H - M.b, M.t);
+const f = (v: number) => v.toFixed(2);
+
+const yDigits = tickDigits(yTicks);
+const yTickText = (v: number) =>
+  yPercent
+    ? formatNumber(v, { percent: true, digits: Math.max(0, yDigits - 2), unit: "%" })
+    : formatNumber(v, { digits: yDigits });
+const xDigits = Number.isInteger(xt[0] ?? 0) && xt.every((v) => Number.isInteger(v)) ? 0 : tickDigits(xt);
+const xTickText = (v: number) => formatNumber(v, { digits: xDigits });
+const xValDigits = xVals.every((v) => Number.isInteger(v)) ? 0 : Math.max(xDigits, tickDigits(xVals));
+const xValText = (v: number) => formatNumber(v, { digits: xValDigits });
+
+interface Drawn {
+  label: string;
+  colour: string;
+  dash: string;
+  marker: (typeof MARKERS)[number];
+  paths: string[];
+  band: string[];
+  marks: string;
+}
+
+const drawn: Drawn[] = series.map((s) => {
+  const k = ((s.style % N_STYLES) + N_STYLES) % N_STYLES;
+  const marker = MARKERS[k] ?? "circle";
+  const paths: string[] = [];
+  const band: string[] = [];
+  let seg: string[] = [];
+  let up: string[] = [];
+  let down: string[] = [];
+  const flushBand = () => {
+    if (up.length > 1) band.push(`M${up.join("L")}L${down.reverse().join("L")}Z`);
+    up = [];
+    down = [];
+  };
+  for (const p of s.points) {
+    if (p.y === null) {
+      if (seg.length > 1) paths.push(`M${seg.join("L")}`);
+      seg = [];
+    } else {
+      seg.push(`${f(sx(p.x))},${f(sy(p.y))}`);
+    }
+    if (bands && p.lo != null && p.hi != null) {
+      up.push(`${f(sx(p.x))},${f(sy(p.hi))}`);
+      down.push(`${f(sx(p.x))},${f(sy(p.lo))}`);
+    } else {
+      flushBand();
+    }
+  }
+  if (seg.length > 1) paths.push(`M${seg.join("L")}`);
+  flushBand();
+  const marks = s.points
+    .filter((p): p is { x: number; y: number } => p.y !== null)
+    .map((p) => markerPath(marker, sx(p.x), sy(p.y), 3.2))
+    .join("");
+  return {
+    label: s.label,
+    colour: `var(--series-${k})`,
+    dash: DASHES[k] ?? "none",
+    marker,
+    paths,
+    band,
+    marks,
+  };
+});
+
+const refs = refLines.map((r) => {
+  if (r.kind === "h") {
+    // Label at the left end: series usually converge on the right, where a label would collide.
+    return { d: `M${f(M.l)},${f(sy(r.y))}H${f(W - M.r)}`, label: r.label, lx: M.l + 4, ly: sy(r.y) - 5, anchor: "start" };
+  }
+  const a = Math.max(x0, lo);
+  const b = Math.min(x1, hi);
+  return { d: `M${f(sx(a))},${f(sy(a))}L${f(sx(b))},${f(sy(b))}`, label: r.label, lx: sx(b) - 24, ly: sy(b) - 2, anchor: "end" };
+});
+
+const titleId = `${id}-title`;
+const descId = `${id}-desc`;
+const hasCaption = Astro.slots.has("default");
+
+const hasBand = series.some((s) => s.points.some((p) => p.lo != null && p.hi != null));
+const fmtVal = (v: number | null | undefined) =>
+  v === null || v === undefined
+    ? "n/a"
+    : formatNumber(v, { digits: valueDigits, percent: yPercent, unit: yPercent ? "%" : undefined });
+const rows = xVals.map((x) => ({
+  x,
+  cells: series.map((s) => {
+    const p = s.points.find((q) => q.x === x);
+    if (!p || p.y === null) return "n/a";
+    if (hasBand && p.lo != null && p.hi != null) return `${fmtVal(p.y)} (${fmtVal(p.lo)} to ${fmtVal(p.hi)})`;
+    return fmtVal(p.y);
+  }),
+}));
+---
+
+<figure class="line-chart" id={id}>
+  <p class="line-chart__title" aria-hidden="true">{title}</p>
+  <ul class="line-chart__legend" aria-label="Legend">
+    {
+      drawn.map((d) => (
+        <li>
+          <svg class="line-chart__swatch" viewBox="0 0 34 12" width="34" height="12" aria-hidden="true">
+            <path d="M1,6H33" stroke={d.colour} stroke-width="2" stroke-dasharray={d.dash} fill="none" />
+            <path
+              d={markerPath(d.marker, 17, 6, 3.2)}
+              fill={markerIsOpen(d.marker) ? "none" : d.colour}
+              stroke={d.colour}
+              stroke-width="1.5"
+            />
+          </svg>
+          <span>{d.label}</span>
+        </li>
+      ))
+    }
+  </ul>
+  <svg
+    class="line-chart__svg"
+    viewBox={`0 0 ${W} ${H}`}
+    role="img"
+    aria-labelledby={titleId}
+    aria-describedby={descId}
+    preserveAspectRatio="xMidYMid meet"
+  >
+    <title id={titleId}>{title}</title>
+    <desc id={descId}>{desc}</desc>
+    <g class="line-chart__grid">
+      {yTicks.map((v) => <path d={`M${f(M.l)},${f(sy(v))}H${f(W - M.r)}`} />)}
+    </g>
+    <g class="line-chart__axis">
+      <path d={`M${f(M.l)},${f(M.t)}V${f(H - M.b)}H${f(W - M.r)}`} fill="none" />
+      {xt.map((v) => <path d={`M${f(sx(v))},${f(H - M.b)}v4`} />)}
+    </g>
+    <g class="line-chart__ticks">
+      {
+        yTicks.map((v) => (
+          <text x={M.l - 6} y={sy(v) + 4} text-anchor="end">
+            {yTickText(v)}
+          </text>
+        ))
+      }
+      {
+        xt.map((v) => (
+          <text x={sx(v)} y={H - M.b + 17} text-anchor="middle">
+            {xTickText(v)}
+          </text>
+        ))
+      }
+    </g>
+    <text class="line-chart__axis-label" x={(M.l + W - M.r) / 2} y={H - 6} text-anchor="middle">{xLabel}</text>
+    <text
+      class="line-chart__axis-label"
+      transform={`translate(13 ${(M.t + H - M.b) / 2}) rotate(-90)`}
+      text-anchor="middle">{yLabel}</text
+    >
+    <g class="line-chart__refs">
+      {
+        refs.map((r) => (
+          <g>
+            <path d={r.d} />
+            <text x={r.lx} y={r.ly} text-anchor={r.anchor}>
+              {r.label}
+            </text>
+          </g>
+        ))
+      }
+    </g>
+    {
+      drawn.map((d) => (
+        <g class="line-chart__series" style={`--c:${d.colour}`}>
+          {d.band.map((b) => <path class="line-chart__band" d={b} />)}
+          {d.paths.map((p) => <path class="line-chart__line" d={p} stroke-dasharray={d.dash} />)}
+          <path class:list={["line-chart__marks", { "is-open": markerIsOpen(d.marker) }]} d={d.marks} />
+        </g>
+      ))
+    }
+  </svg>
+  {hasCaption && <figcaption><slot /></figcaption>}
+  <details class="line-chart__data">
+    <summary>Values in this chart</summary>
+    <div class="table-wrap">
+      <table>
+        <caption class="visually-hidden">{title}: values{hasBand ? ` with ${bandLabel} in brackets` : ""}</caption>
+        <thead>
+          <tr>
+            <th scope="col">{xHeader}</th>
+            {series.map((s) => <th scope="col">{s.label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {
+            rows.map((r) => (
+              <tr>
+                <th scope="row" class="num">
+                  {xValText(r.x)}
+                </th>
+                {r.cells.map((c) => (
+                  <td class="num">{c}</td>
+                ))}
+              </tr>
+            ))
+          }
+        </tbody>
+      </table>
+    </div>
+    {hasBand && <p class="muted line-chart__note">Brackets give the {bandLabel}, shown as the shaded band.</p>}
+  </details>
+</figure>
+
+<style>
+  .line-chart {
+    --series-0: #1c1917;
+    --series-1: #c2410c;
+    --series-2: #1d4ed8;
+    --series-3: #15803d;
+    --series-4: #be185d;
+    --series-5: #6d28d9;
+    --series-6: #a16207;
+    --series-7: #0f766e;
+    margin: 0;
+    padding: var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    min-width: 0;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    .line-chart {
+      --series-0: #f5f5f4;
+      --series-1: #fb923c;
+      --series-2: #60a5fa;
+      --series-3: #4ade80;
+      --series-4: #f472b6;
+      --series-5: #a78bfa;
+      --series-6: #facc15;
+      --series-7: #2dd4bf;
+    }
+  }
+
+  .line-chart__title {
+    font-weight: 650;
+    font-size: 1rem;
+    line-height: 1.35;
+  }
+
+  .line-chart__legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-4);
+    margin: var(--space-2) 0 var(--space-2);
+    padding: 0;
+    list-style: none;
+    font-size: 0.85rem;
+    color: var(--text);
+  }
+
+  .line-chart__legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+
+  .line-chart__swatch {
+    flex: none;
+  }
+
+  .line-chart__svg {
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+
+  .line-chart__grid path {
+    stroke: var(--border);
+    stroke-width: 1;
+    opacity: 0.7;
+  }
+
+  .line-chart__axis path {
+    stroke: var(--border-strong);
+    stroke-width: 1;
+  }
+
+  .line-chart__ticks text {
+    fill: var(--muted);
+    font-size: 12px;
+    font-family: var(--font-mono);
+  }
+
+  .line-chart__axis-label {
+    fill: var(--text);
+    font-size: 12.5px;
+  }
+
+  .line-chart__refs path {
+    stroke: var(--muted);
+    stroke-width: 1.25;
+    stroke-dasharray: 3 3;
+    fill: none;
+  }
+
+  .line-chart__refs text {
+    fill: var(--muted);
+    font-size: 11.5px;
+  }
+
+  .line-chart__band {
+    fill: var(--c);
+    opacity: 0.12;
+    stroke: none;
+  }
+
+  .line-chart__line {
+    fill: none;
+    stroke: var(--c);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
+
+  .line-chart__marks {
+    fill: var(--c);
+    stroke: var(--c);
+    stroke-width: 1.5;
+  }
+
+  .line-chart__marks.is-open {
+    fill: none;
+  }
+
+  figcaption {
+    margin-top: var(--space-2);
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+
+  .line-chart__data {
+    margin-top: var(--space-3);
+    font-size: 0.9rem;
+  }
+
+  .line-chart__data summary {
+    cursor: pointer;
+    color: var(--muted);
+  }
+
+  .table-wrap {
+    overflow-x: auto;
+    margin-top: var(--space-2);
+  }
+
+  table {
+    border-collapse: collapse;
+    width: 100%;
+    font-size: 0.85rem;
+  }
+
+  th,
+  td {
+    text-align: right;
+    padding: var(--space-1) var(--space-2);
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  thead th {
+    font-weight: 600;
+    white-space: normal;
+    vertical-align: bottom;
+  }
+
+  .line-chart__note {
+    margin-top: var(--space-2);
+    font-size: 0.85rem;
+  }
+</style>

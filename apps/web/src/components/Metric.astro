@@ -1,0 +1,32 @@
+---
+/**
+ * One number from src/data/results.json, looked up by dotted key at build time.
+ * The build FAILS if the key is missing or not a finite number (the numbers rule).
+ *
+ *   <Metric key="ood_mass.rollout_mse_t50" digits={1} unit="px" />
+ *   <Metric key="m4.probe.mass_r2" digits={2} />
+ *   <Metric key="coverage.p90" percent unit="%" digits={0} />
+ */
+import { formatNumber, lookupNumber } from "../lib/results";
+
+interface Props {
+  /** Dotted key into results.json. */
+  key: string;
+  /** Digits after the decimal point (default 2). */
+  digits?: number;
+  /** Unit after the number ("%" and "x" attach directly, others after a no-break space). */
+  unit?: string;
+  /** Multiply by 100 first (for fractions shown as percentages). */
+  percent?: boolean;
+  /** Show "+" on positive values (for differences). */
+  signed?: boolean;
+  /** Optional accessible description, used as the title tooltip. */
+  title?: string;
+}
+
+const { key, digits = 2, unit, percent = false, signed = false, title } = Astro.props;
+const value = lookupNumber(key);
+const text = formatNumber(value, { digits, unit, percent, signed });
+---
+
+<span class="num metric" data-key={key} title={title}>{text}</span>

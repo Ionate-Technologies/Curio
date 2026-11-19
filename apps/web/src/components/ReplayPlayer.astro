@@ -1,0 +1,173 @@
+---
+/**
+ * Replay player: canvas + play/pause, restart, frame scrubber and frame counter.
+ * Behaviour and the programmatic API are documented at the top of src/lib/player.ts.
+ *
+ *   <ReplayPlayer id="home-player" label="..." indexEntry="first" loop>
+ *     Caption text (optional, default slot).
+ *   </ReplayPlayer>
+ */
+interface Props {
+  /** Unique id on the page; getPlayer(id) returns this player's API. */
+  id: string;
+  /** Accessible name of the canvas: say what the scene shows. */
+  label?: string;
+  /** Site-relative replay path to load, e.g. "replays/train-3.json". */
+  src?: string;
+  /** "first", or a replay id, to load from replays/index.json. Ignored if src is given. */
+  indexEntry?: string;
+  /** Start playing once loaded (default true; never when reduced motion is preferred). */
+  autoplay?: boolean;
+  /** Restart after a short hold at the last frame (default false). */
+  loop?: boolean;
+  /** Draw true paths so far (default true). */
+  showTrails?: boolean;
+  /** Draw the impulse arrow at frame 0 (default true). */
+  showAction?: boolean;
+  class?: string;
+}
+
+const {
+  id,
+  label = "Recorded experiment: objects in a closed 2D box",
+  src,
+  indexEntry,
+  autoplay = true,
+  loop = false,
+  showTrails = true,
+  showAction = true,
+  class: className,
+} = Astro.props;
+const hasCaption = Astro.slots.has("default");
+const counterId = `${id}-counter`;
+---
+
+<curio-player
+  id={id}
+  class:list={["player", className]}
+  tabindex="0"
+  role="group"
+  aria-label={`${label}. Player: Space plays or pauses, arrow keys step frames.`}
+  data-src={src}
+  data-index-entry={src ? undefined : indexEntry}
+  data-autoplay={String(autoplay)}
+  data-loop={String(loop)}
+  data-show-trails={String(showTrails)}
+  data-show-action={String(showAction)}
+>
+  <figure class="specimen player__figure">
+    <div class="player__stage">
+      <canvas class="player__canvas" role="img" aria-label={label}></canvas>
+      <p class="player__message" data-player-message role="status" hidden></p>
+    </div>
+    <div class="player__controls">
+      <button type="button" class="button player__play" data-player-play aria-pressed="false" disabled>
+        Play
+      </button>
+      <button type="button" class="button" data-player-restart disabled>Restart</button>
+      <label class="player__scrub">
+        <span class="visually-hidden">Frame</span>
+        <input
+          type="range"
+          min="0"
+          max="0"
+          step="1"
+          value="0"
+          data-player-scrubber
+          aria-describedby={counterId}
+          disabled
+        />
+      </label>
+      <span class="player__counter num" id={counterId} data-player-counter aria-live="off">-- / --</span>
+    </div>
+    {
+      hasCaption && (
+        <figcaption>
+          <slot />
+        </figcaption>
+      )
+    }
+  </figure>
+  <noscript>
+    <p class="note">The replay player needs JavaScript.</p>
+  </noscript>
+</curio-player>
+
+<script>
+  import "../lib/player";
+</script>
+
+<style>
+  curio-player {
+    display: block;
+    max-width: 100%;
+    border-radius: var(--radius);
+  }
+
+  .player__stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #f8f7f4;
+    border: 1px solid #e7e5e4;
+    overflow: hidden;
+  }
+
+  .player__canvas {
+    width: 100%;
+    height: 100%;
+  }
+
+  .player__message {
+    position: absolute;
+    inset: auto var(--space-3) var(--space-3);
+    margin: 0;
+    padding: var(--space-2) var(--space-3);
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid #d6d3d1;
+    border-radius: var(--radius);
+    color: #1c1917;
+    font-size: 0.9rem;
+  }
+
+  .player__message[data-kind="error"] {
+    border-left: 4px solid #b91c1c;
+    color: #7f1d1d;
+  }
+
+  .player__message[hidden] {
+    display: none;
+  }
+
+  .player__controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-3);
+    margin-top: var(--space-3);
+    color: #1c1917;
+  }
+
+  .player__play {
+    min-width: 5.25rem;
+  }
+
+  .player__scrub {
+    flex: 1 1 10rem;
+    display: flex;
+    align-items: center;
+    min-width: 8rem;
+  }
+
+  .player__scrub input {
+    width: 100%;
+    accent-color: #44403c;
+    margin: 0;
+    min-height: 2rem;
+  }
+
+  .player__counter {
+    color: #44403c;
+    white-space: nowrap;
+  }
+</style>

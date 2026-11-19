@@ -1,0 +1,183 @@
+---
+import Base from "../layouts/Base.astro";
+import ReplayPlayer from "../components/ReplayPlayer.astro";
+import { href, REPO_URL } from "../lib/site";
+import { OBJECT_COLOURS } from "../lib/palette";
+
+const cards = [
+  {
+    href: "/playground/",
+    title: "Playground",
+    body: "Pick a scene, push an object and watch the true physics play out.",
+  },
+  {
+    href: "/truth-vs-curio/",
+    title: "Truth vs Curio",
+    body: "The recorded motion next to what the learned models predict for the same push.",
+  },
+  {
+    href: "/guess/",
+    title: "Guess the mass",
+    body: "Watch one experiment, guess the hidden masses, then compare with the truth and with Curio.",
+  },
+  {
+    href: "/results/",
+    title: "Results",
+    body: "Every number from the evaluation runs, with the settings that produced it and its caveats.",
+  },
+  {
+    href: "/log/",
+    title: "Research log",
+    body: "Dated notes on what was tried, what worked and what did not.",
+  },
+];
+---
+
+<Base>
+  <div class="container">
+    <section class="prose" aria-labelledby="intro-title">
+      <p class="eyebrow">Open research project</p>
+      <h1 id="intro-title">Curio</h1>
+      <p class="lead">
+        Curio is a world model that learns 2D rigid-body physics by running its own experiments. It
+        watches circles and boxes slide, bounce and collide in a small simulated room, and it can push
+        any object to see what happens. Some properties of each object (mass, friction, bounciness) are
+        hidden and have to be worked out from how it moves. Everything is 2D, works from object states
+        rather than pixels, and is small enough to train on a laptop CPU.
+      </p>
+    </section>
+
+    <section class="section home-split" aria-labelledby="claim-title">
+      <div class="prose">
+        <h2 id="claim-title">The question under test</h2>
+        <p>
+          Curio is built to test one hypothesis, not to demonstrate a finished result:
+        </p>
+        <blockquote class="hypothesis">
+          An agent that chooses its own experiments works out hidden physical properties faster, and
+          predicts new scenes better, than one that experiments at random.
+        </blockquote>
+        <p>
+          The evidence so far is mixed. The first comparison of experiment-choosing strategies with a
+          learned model went against the hypothesis, and it was run at a small scale. The
+          <a href={href("/results/")}>Results</a> page gives the numbers and their caveats, and the
+          Status section below says what has and has not been done.
+        </p>
+      </div>
+      <div class="home-player">
+        <ReplayPlayer
+          id="home-player"
+          indexEntry="first"
+          loop
+          label="One recorded experiment: objects in a closed box after one object is pushed"
+        >
+          One recorded experiment from the simulator. The red arrow, shown on the first frame, is the
+          push; faint lines trace each object's path so far. Each colour marks one object throughout
+          the site.
+        </ReplayPlayer>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="explore-title">
+      <h2 id="explore-title">Explore</h2>
+      <ul class="cards home-cards">
+        {
+          cards.map((c, k) => (
+            <li>
+              <a class="card" href={href(c.href)} style={`--card-accent:${OBJECT_COLOURS[k % OBJECT_COLOURS.length]}`}>
+                <span class="card__title">{c.title}</span>
+                <span class="card__body">{c.body}</span>
+              </a>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+
+    <section class="section prose" aria-labelledby="status-title">
+      <h2 id="status-title">Status</h2>
+      <p>This summary follows the project README, which is updated with each milestone.</p>
+
+      <h3>Done</h3>
+      <ul>
+        <li>
+          A deterministic simulated environment (Pymunk), datasets of single and repeated experiments,
+          and test splits that each shift one property out of the training range: mass, friction,
+          elasticity, or the number of objects.
+        </li>
+        <li>
+          Baselines: constant velocity (no physics), an oracle that re-simulates with the true
+          properties, a physics engine with properties fitted from experiments, and an MLP.
+        </li>
+        <li>
+          A graph dynamics model that has lower rollout error than the MLP on every test split,
+          including scenes with more objects than it was trained on.
+        </li>
+        <li>
+          A context encoder that infers a per-object latent from past experiments. At the largest
+          number of past experiments evaluated, it passes the project's gate: a linear probe recovers
+          mass from the latent, and conditioning on the latent lowers rollout error.
+        </li>
+        <li>
+          An active-learning loop with four strategies for choosing experiments (random, a hand-written
+          heuristic, ensemble disagreement and information gain) and a small learned ensemble.
+        </li>
+      </ul>
+
+      <h3>Not done, or not yet in Curio's favour</h3>
+      <div class="note caveat">
+        <p>
+          <strong>The first active-learning comparison is a negative result.</strong> Ensemble
+          disagreement and information gain both did worse than random experiments; only the
+          hand-written heuristic beat random, and only with few experiments.
+        </p>
+        <p>
+          The ensemble is badly over-confident, so the strategies keep pushing the same objects. Its
+          members shared one starting point and most were trained for fewer steps, which is the suspected
+          cause. That explanation has not been tested.
+        </p>
+      </div>
+      <ul>
+        <li>
+          The planned full comparison, with several seeds and many more scenes, has not been run. The
+          first run used one seed and a small set of scenes.
+        </li>
+        <li>The write-up and the release of model weights and data have not started.</li>
+        <li>
+          This website is being built. Pages appear only when the evaluation output they depend on
+          exists.
+        </li>
+      </ul>
+      <p>
+        The code, configurations and the commands that produce every number are in the
+        <a href={REPO_URL}>repository</a>.
+      </p>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .home-split {
+    display: grid;
+    gap: var(--space-6);
+    align-items: start;
+  }
+
+  @media (min-width: 60rem) {
+    .home-split {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    }
+  }
+
+  .hypothesis {
+    margin: var(--space-4) 0;
+    padding: var(--space-3) var(--space-5);
+    border-left: 4px solid var(--obj-1);
+    background: var(--surface);
+    font-size: 1.1rem;
+  }
+
+  .home-player {
+    min-width: 0;
+  }
+</style>

@@ -1,0 +1,265 @@
+{
+ "version": 1,
+ "generator": "scripts/export_web_env.py",
+ "pyodide": {
+  "version": "314.0.8",
+  "index_url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/"
+ },
+ "packages": {
+  "pyodide": [
+   "numpy",
+   "micropip"
+  ],
+  "micropip": [
+   "pymunk==7.3.1"
+  ]
+ },
+ "pymunk_version": "7.3.1",
+ "entry": "curio_web.py",
+ "modules": [
+  "curio",
+  "curio.data",
+  "curio.data.replay",
+  "curio.data.splits",
+  "curio.data.writer",
+  "curio.env",
+  "curio.env.actions",
+  "curio.env.generator",
+  "curio.env.scene",
+  "curio.env.simulate",
+  "curio.utils",
+  "curio.utils.seeding"
+ ],
+ "files": [
+  {
+   "path": "curio/__init__.py",
+   "bytes": 93,
+   "sha256": "ac11fced19d6a3314199eabf7c62ea1d0933ec3c30a16cbee542b001b47dc004"
+  },
+  {
+   "path": "curio/data/__init__.py",
+   "bytes": 96,
+   "sha256": "59dfbe2bc54385ec276d1ce6197a0d6c1cef08e13c195f949cb8a2542c606d54"
+  },
+  {
+   "path": "curio/data/replay.py",
+   "bytes": 5807,
+   "sha256": "830e391fc21c8f4d7384f6c62646e249197fce1c055bff747c97fc585e284298"
+  },
+  {
+   "path": "curio/data/splits.py",
+   "bytes": 3449,
+   "sha256": "a51e89958ddec972997b1f23b596f70102c590f8dfedbed792f845e8d19ce1ad"
+  },
+  {
+   "path": "curio/data/writer.py",
+   "bytes": 7895,
+   "sha256": "71c071f66d034ee99ad3be27c8bbe94e907a67516b4f6024e2e1179b78a49fa2"
+  },
+  {
+   "path": "curio/env/__init__.py",
+   "bytes": 866,
+   "sha256": "36806fb66a0deb26b1338a853f158cef2adb8163be854e65ab8ae758d211c1d9"
+  },
+  {
+   "path": "curio/env/actions.py",
+   "bytes": 2154,
+   "sha256": "65a733e48d4e2beebfd3b64f542503cfacf1f308f05e72e6d7fec52550ef6745"
+  },
+  {
+   "path": "curio/env/generator.py",
+   "bytes": 8746,
+   "sha256": "20e4c5968847467bb82b23132a358b4dcdb87bd5b3a44e9b835838fb7de67789"
+  },
+  {
+   "path": "curio/env/scene.py",
+   "bytes": 3617,
+   "sha256": "907286e410a2a5a71f8048d0d4eae2865eab7862bd74e91970578346cda15465"
+  },
+  {
+   "path": "curio/env/simulate.py",
+   "bytes": 7010,
+   "sha256": "9ac10eff3377ff62124b96c11a8e720cec58a90d97fd89080b5ab16680c1a91c"
+  },
+  {
+   "path": "curio/utils/__init__.py",
+   "bytes": 66,
+   "sha256": "ea3d7858171d285bfa9e54b0a567144c04e5614ddb61ab5e07552a9007c86190"
+  },
+  {
+   "path": "curio/utils/seeding.py",
+   "bytes": 1870,
+   "sha256": "8728b743643a5b1f0407d420514907374e1ce95c762ebaac8afef69bcdc261c5"
+  },
+  {
+   "path": "curio_web.py",
+   "bytes": 3117,
+   "sha256": "6bd8d61d9152a0d9c05c5671fe083647246e05c1316b7934e1f2a93e5acd7abe"
+  }
+ ],
+ "env": {
+  "impulse_range": [
+   100.0,
+   800.0
+  ],
+  "world": [
+   800.0,
+   600.0
+  ],
+  "n_frames": 100,
+  "frame_dt": 0.016666666666666666,
+  "max_objects": 6,
+  "presets": {
+   "train": {
+    "mass": [
+     0.5,
+     2.0
+    ],
+    "friction": [
+     0.1,
+     0.6
+    ],
+    "elasticity": [
+     0.1,
+     0.7
+    ],
+    "n_objects": [
+     2,
+     4
+    ],
+    "size": [
+     15.0,
+     40.0
+    ],
+    "n_ramps": [
+     0,
+     2
+    ],
+    "ramp_angle_deg": [
+     10.0,
+     35.0
+    ]
+   },
+   "ood_mass": {
+    "mass": [
+     3.0,
+     5.0
+    ],
+    "friction": [
+     0.1,
+     0.6
+    ],
+    "elasticity": [
+     0.1,
+     0.7
+    ],
+    "n_objects": [
+     2,
+     4
+    ],
+    "size": [
+     15.0,
+     40.0
+    ],
+    "n_ramps": [
+     0,
+     2
+    ],
+    "ramp_angle_deg": [
+     10.0,
+     35.0
+    ]
+   },
+   "ood_friction": {
+    "mass": [
+     0.5,
+     2.0
+    ],
+    "friction": [
+     0.8,
+     1.0
+    ],
+    "elasticity": [
+     0.1,
+     0.7
+    ],
+    "n_objects": [
+     2,
+     4
+    ],
+    "size": [
+     15.0,
+     40.0
+    ],
+    "n_ramps": [
+     0,
+     2
+    ],
+    "ramp_angle_deg": [
+     10.0,
+     35.0
+    ]
+   },
+   "ood_elasticity": {
+    "mass": [
+     0.5,
+     2.0
+    ],
+    "friction": [
+     0.1,
+     0.6
+    ],
+    "elasticity": [
+     0.8,
+     0.95
+    ],
+    "n_objects": [
+     2,
+     4
+    ],
+    "size": [
+     15.0,
+     40.0
+    ],
+    "n_ramps": [
+     0,
+     2
+    ],
+    "ramp_angle_deg": [
+     10.0,
+     35.0
+    ]
+   },
+   "ood_objects": {
+    "mass": [
+     0.5,
+     2.0
+    ],
+    "friction": [
+     0.1,
+     0.6
+    ],
+    "elasticity": [
+     0.1,
+     0.7
+    ],
+    "n_objects": [
+     5,
+     6
+    ],
+    "size": [
+     15.0,
+     40.0
+    ],
+    "n_ramps": [
+     0,
+     2
+    ],
+    "ramp_angle_deg": [
+     10.0,
+     35.0
+    ]
+   }
+  }
+ }
+}

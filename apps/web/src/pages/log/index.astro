@@ -1,0 +1,87 @@
+---
+/** Research log index: every post in src/content/log/, newest first. */
+import { getCollection } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import { href } from "../../lib/site";
+
+// Several posts can share a date; within a date the file name (numbered in order) decides.
+const posts = (await getCollection("log")).sort(
+  (a, b) => b.data.date.getTime() - a.data.date.getTime() || b.id.localeCompare(a.id),
+);
+const dateText = (d: Date) =>
+  d.toLocaleDateString("en-GB", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
+---
+
+<Base
+  title="Research log"
+  description="Dated notes on what was tried in Curio, what worked, what failed and why."
+>
+  <div class="container">
+    <header class="prose log-head">
+      <p class="eyebrow">Research log</p>
+      <h1>Research log</h1>
+      <p class="lead">
+        Notes on what was tried, what failed and why, in the order the work happened. Numbers live on the{" "}
+        <a href={href("/results/")}>Results</a> page, where each one is read from the evaluation output.
+      </p>
+    </header>
+
+    {
+      posts.length === 0 ? (
+        <p class="prose section muted">No posts yet.</p>
+      ) : (
+        <ol class="posts">
+          {posts.map((p) => (
+            <li class="post">
+              <time class="post__date muted" datetime={p.data.date.toISOString().slice(0, 10)}>
+                {dateText(p.data.date)}
+              </time>
+              <h2 class="post__title">
+                <a href={href(`/log/${p.id}/`)}>{p.data.title}</a>
+              </h2>
+              <p class="post__summary">{p.data.summary}</p>
+            </li>
+          ))}
+        </ol>
+      )
+    }
+  </div>
+</Base>
+
+<style>
+  .log-head > * + * {
+    margin-top: var(--space-3);
+  }
+
+  .posts {
+    list-style: none;
+    margin: var(--space-7) 0 0;
+    padding: 0;
+    max-width: var(--measure);
+  }
+
+  .post {
+    padding-block: var(--space-5);
+    border-top: 1px solid var(--border);
+  }
+
+  .post > * + * {
+    margin-top: var(--space-2);
+  }
+
+  .post__date {
+    font-size: 0.9rem;
+  }
+
+  .post__title {
+    font-size: 1.3rem;
+  }
+
+  .post__title a {
+    text-decoration-thickness: 1px;
+  }
+
+  .post__summary {
+    color: var(--muted);
+  }
+</style>
