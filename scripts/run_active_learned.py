@@ -108,7 +108,8 @@ def logmass_diagnostic(
         pushed = np.zeros(mask.size, dtype=bool)
         pushed[actions[:r, 0].astype(np.int64)] = True
         std = lm.std(axis=0)
-        err = np.abs(np.log(np.exp(lm).mean(axis=0)) - np.log(true_mass))
+        # Padded slots have true mass 0; they are masked out below, 1.0 only avoids log(0).
+        err = np.abs(np.log(np.exp(lm).mean(axis=0)) - np.log(np.where(mask, true_mass, 1.0)))
         cell: dict[str, float] = {}
         for tag, sel in (("pushed", mask & pushed), ("unpushed", mask & ~pushed)):
             cell[f"std_{tag}"] = float(std[sel].sum())
