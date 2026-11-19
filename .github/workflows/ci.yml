@@ -21,3 +21,31 @@ jobs:
         run: uv run ruff check .
       - name: Test
         run: uv run pytest
+
+  site:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Type check
+        run: pnpm exec astro check
+      - name: Build
+        run: pnpm build
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Smoke tests
+        # The live-physics test downloads Pyodide and pymunk; it runs here too but may be
+        # skipped with --grep-invert @network if the runner has no network access.
+        run: pnpm test:e2e

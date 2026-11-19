@@ -18,7 +18,7 @@ active loop, the strategies and a 5-member learned ensemble exist, but the first
 (65 scenes, one seed, members sharing a warm start) is a negative result: ensemble disagreement
 and information gain both do worse than random, and only the hand-written heuristic beats it
 (see "Milestone 5: first active-loop result"). The full 5 seeds x 500 scenes comparison has not
-been run. Milestone 6 (write-up and site) is not started.
+been run. The website (`apps/web`) is built but not deployed; the Milestone 6 write-up is not started.
 
 ## Quickstart
 
@@ -276,7 +276,7 @@ packages/curio/tests/        pytest suite
 configs/                     dataset defaults and documented split ranges
 scripts/                     generate_data, eval, view_scene, export_replay_json; Pyodide check
 notebooks/                   figures only (no logic lives in notebooks)
-apps/web/                    plan for curio.ionatetechnologies.com (not built yet)
+apps/web/                    Astro site for curio.ionatetechnologies.com (built, not deployed)
 ```
 
 ## Milestones
