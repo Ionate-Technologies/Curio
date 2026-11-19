@@ -12,11 +12,15 @@ import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
 import { parseExperimentIndex, parseExperimentScene, type StrategyAggregate } from "../lib/experiment";
 import { readPublicJson } from "../lib/publicData";
-import { formatNumber } from "../lib/results";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
+import { formatNumber, lookupNumber } from "../lib/results";
 import { href } from "../lib/site";
+import { strategyName } from "../lib/strategies";
 
 const index = parseExperimentIndex(readPublicJson("experiments/index.json"));
-const strategies = index.strategies;
+// One display name per strategy across the site (src/lib/strategies.ts), not the exporter's label.
+const strategies = index.strategies.map((s) => ({ ...s, label: strategyName(s.name) }));
 const agg = (name: string): StrategyAggregate => {
   const a = index.aggregate[name];
   if (!a) throw new Error(`experiments/index.json: no aggregate for "${name}"`);
@@ -29,15 +33,28 @@ const defaultB = has("info_gain_naive")
   : (strategies.find((s) => s.name !== defaultA)?.name ?? defaultA);
 
 const PRESET_LABEL: Record<string, string> = {
-  train: "Training distribution",
-  ood_mass: "Heavier objects (OOD mass)",
+  train: "Scenes of the training kind",
+  ood_mass: "Heavier objects (out of distribution)",
 };
 const presetLabel = (p: string): string => PRESET_LABEL[p] ?? p;
+/** Short prefix that keeps scene names unique across groups ("Heavier scene 5"). */
+const SCENE_PREFIX: Record<string, string> = { train: "Training-kind scene", ood_mass: "Heavier scene" };
+const sceneName = (preset: string, i: number): string => `${SCENE_PREFIX[preset] ?? `${preset} scene`} ${i}`;
 const nTrain = index.scenes.filter((s) => s.preset === "train").length;
 const nOod = index.scenes.length - nTrain;
 const oodPresets = [...new Set(index.scenes.filter((s) => s.preset !== "train").map((s) => s.preset))];
 
 const pct = (v: number): string => formatNumber(v, { digits: 0, percent: true, unit: "%" });
+const capitalise = (t: string): string => t.charAt(0).toUpperCase() + t.slice(1);
+const STRATEGY_PLAIN: Record<string, string> = {
+  random: "Picks any candidate at random. The control.",
+  heuristic: "A hand-written rule, no model: push the object tested least so far. In effect, each object once.",
+  info_gain:
+    "For a fixed subset of the candidates, imagines each outcome with the model and runs the push expected to teach it the most about the masses.",
+  info_gain_naive: "The original, flawed version of information gain, kept to show what went wrong.",
+};
+// The full comparison on Results: how many paired units (scene x seed) it used.
+const fullUnits = lookupNumber("active_learned.n_units");
 
 // Facts for the captions, computed from the exported summaries (never typed).
 const naive = has("info_gain_naive") ? agg("info_gain_naive") : null;
@@ -47,6 +64,16 @@ const naiveNeverCovers = naive !== null && naive.scenes_all_pushed === 0;
 const naiveSingleObjectScenes = index.scenes.filter((s) => s.summary.info_gain_naive?.distinct === 1).length;
 const scenesTotal = index.scenes.length;
 const members = index.members.length;
+
+// Final mass error over the training-kind scenes only, from the per-scene summaries (never typed).
+const trainScenes = index.scenes.filter((s) => s.preset === "train");
+const trainFinal = strategies
+  .map((s) => {
+    const v = trainScenes.map((sc) => sc.summary[s.name]?.mass_rel_error_last);
+    const ok = v.every((x): x is number => typeof x === "number");
+    return ok && v.length > 0 ? { label: s.label, mean: v.reduce((a, b) => a + b, 0) / v.length } : null;
+  })
+  .filter((x): x is { label: string; mean: number } => x !== null);
 
 // Guards for the explanatory captions: read the scene files at build time and show a sentence
 // only if the exported data supports it.
@@ -76,6 +103,11 @@ const naiveUnpushedStay =
       return Math.abs((last.mass_mean[k] ?? NaN) - m0) < 0.1 * m0;
     });
   });
+/** On these few scenes, the strategies other than the spread-only one end close together. */
+const closeAtEnd = (() => {
+  const ends = others.map((o) => o.a.mean_mass_rel_error_last);
+  return ends.length > 1 && Math.max(...ends) - Math.min(...ends) < 0.03;
+})();
 /** In every OOD scene, every strategy's final estimate of every object is below every true mass. */
 const oodAllBelowTruth = sceneFiles
   .filter((sc) => sc.preset !== "train")
@@ -93,12 +125,56 @@ const oodAllBelowTruth = sceneFiles
     <header class="prose">
       <p class="eyebrow">Milestone 5: choosing experiments</p>
       <h1>Watch Curio experiment</h1>
+      <WhyHere />
       <p class="lead">
         In each round, a strategy picks one push from a list of candidates, the simulator runs it, and
         Curio updates its estimate of every object's mass from all pushes so far. Pick a scene and two
         strategies, then step through the rounds.
       </p>
     </header>
+
+    <section class="section xp__primer" aria-labelledby="xp-primer-title">
+      <h2 id="xp-primer-title" class="xp__primer-title">How a round works</h2>
+      <ol class="xp__primer-steps">
+        <li>
+          {index.n_candidates} random <Term id="candidates">candidate pushes</Term> are drawn. Every
+          strategy gets the same list in the same round.
+        </li>
+        <li>The <Term id="strategy">strategy</Term> picks one. This is the only thing that differs between strategies.</li>
+        <li>The simulator runs that push for real and records the motion.</li>
+        <li>
+          Curio re-reads every push so far and updates its mass estimate for each object. Nothing is
+          retrained; only the estimates change.
+        </li>
+      </ol>
+      <p>
+        Curio here is an <Term id="ensemble">ensemble</Term>: {members} copies of the same model, each
+        trained separately. Its estimate is their average; how much they disagree (their spread) is read
+        as doubt. Every strategy uses this same ensemble to estimate masses; Random and the simple rule do
+        not use it to choose.
+      </p>
+      <p>
+        The recorded runs here show four strategies. The fifth one compared on
+        <a href={href("/how-it-works/#choose")}>How it works</a>, ensemble disagreement, behaves much like
+        information gain and is shown only on <a href={href("/results/#active-learned")}>Results</a>.
+      </p>
+      <dl class="xp__primer-list">
+        {
+          strategies.map((s) => (
+            <div>
+              <dt>{s.label}</dt>
+              <dd>{STRATEGY_PLAIN[s.name] ?? capitalise(s.description)}</dd>
+            </div>
+          ))
+        }
+      </dl>
+      <p class="muted">
+        The catch: before any push, all {members} copies give every object much the same middling mass
+        (the <Term id="prior">prior</Term>), so they agree exactly where nothing is known. The original
+        score read that agreement as certainty. Compare it with information gain below and watch which
+        objects it never pushes.
+      </p>
+    </section>
 
     <section class="section xp__stage" aria-labelledby="xp-stage-title">
       <h2 id="xp-stage-title" class="visually-hidden">Scene, strategies and rounds</h2>
@@ -114,7 +190,7 @@ const oodAllBelowTruth = sceneFiles
                     .filter((s) => s.preset === preset)
                     .map((s) => (
                       <option value={s.id}>
-                        {`Scene ${s.unit.index}: ${s.n_objects} objects, ${
+                        {`${sceneName(s.preset, s.unit.index)}: ${s.n_objects} objects, ${
                           s.n_ramps === 0 ? "no ramp" : `${s.n_ramps} ramp${s.n_ramps === 1 ? "" : "s"}`
                         }`}
                       </option>
@@ -171,8 +247,8 @@ const oodAllBelowTruth = sceneFiles
       </div>
       <p class="xp__legend muted">
         <span class="xp-key xp-key--band" aria-hidden="true"></span> training mass range
-        <span class="xp-key xp-key--member" aria-hidden="true"></span> one ensemble member
-        <span class="xp-key xp-key--spread" aria-hidden="true"></span> mean plus or minus one standard deviation across members
+        <span class="xp-key xp-key--member" aria-hidden="true"></span> one <Term id="ensemble">ensemble</Term> member
+        <span class="xp-key xp-key--spread" aria-hidden="true"></span> the members' spread (mean plus or minus one standard deviation)
         <span class="xp-key xp-key--mean" aria-hidden="true"></span> ensemble mean (Curio's estimate)
         <span class="xp-key xp-key--truth" aria-hidden="true"></span> true mass
       </p>
@@ -232,6 +308,29 @@ const oodAllBelowTruth = sceneFiles
         Mass error: mean over the scene's objects of |estimate &minus; truth| / truth, averaged over the
         scenes. Round 0 is the same for every strategy, because no push has been made yet.
       </p>
+      <p>
+        These {scenesTotal} scenes are a small sample, separate from the hundreds of runs behind the curves
+        on <a href={href("/how-it-works/#found")}>How it works</a>, so their averages differ from those.
+        {nOod > 0 && ` The last ${nOod} are heavier-object scenes, where every strategy stays far off, and they pull every average in the table up.`}
+        {trainFinal.length > 0 &&
+          ` On the ${trainScenes.length} training-kind scenes alone, the error after round ${index.budget} is: ${trainFinal
+            .map((t) => `${pct(t.mean)} for ${t.label.toLowerCase()}`)
+            .join("; ")}.`}
+        {" "}With so few scenes, differences of a point or two between strategies are noise; the
+        Guess the hidden mass page and section 5 of How it works quote a median (a typical miss), which is a
+        different measure again.
+      </p>
+      {
+        closeAtEnd && (
+          <p>
+            On these {scenesTotal} scenes, the final errors of {others.map((o) => o.label.toLowerCase()).join(", ")} are
+            close together, which may look as if choosing makes no difference. The difference is in how fast
+            the error falls in the early rounds, and showing it needs many more scenes than this:
+            <a href={href("/results/#active-learned")}>Results</a> compares the strategies scene by scene over
+            {` ${formatNumber(fullUnits, { digits: 0 })}`} runs.
+          </p>
+        )
+      }
 
       {
         naive && (
@@ -280,7 +379,7 @@ const oodAllBelowTruth = sceneFiles
         <p><strong>Read this with care.</strong></p>
         <ul>
           <li>
-            These are {scenesTotal} single runs ({nTrain} from the training distribution, {nOod} out of
+            These are {scenesTotal} single runs ({nTrain} of the training kind, {nOod} out of
             distribution), picked by a fixed rule: the first scenes of the evaluation run with at least {index.min_objects} objects.
             They show what the strategies do, not how much better one is than another.
           </li>
@@ -297,12 +396,15 @@ const oodAllBelowTruth = sceneFiles
         </ul>
       </aside>
 
-      <p class="muted xp__provenance">
-        Data: <code>{index.generator}</code>, ensemble members <code>{index.members.join(", ")}</code>,
-        {` ${index.n_candidates}`} candidate pushes per round. The loop, strategies and settings are those of
-        <code>scripts/run_active_learned.py</code>, and each training-distribution scene is the same scene
-        (unit seed {index.unit_seed}) as in that evaluation run.
-      </p>
+      <details class="muted xp__provenance">
+        <summary>Data sources</summary>
+        <p>
+          Data: <code>{index.generator}</code>, ensemble members <code>{index.members.join(", ")}</code>,
+          {` ${index.n_candidates}`} candidate pushes per round. The loop, strategies and settings are those of
+          <code>scripts/run_active_learned.py</code>, and each training-kind scene is the same scene
+          (unit seed {index.unit_seed}) as in that evaluation run.
+        </p>
+      </details>
     </section>
   </div>
 </Base>
@@ -321,6 +423,7 @@ const oodAllBelowTruth = sceneFiles
     type ExperimentSceneV1,
     type StrategyRun,
   } from "../lib/experiment";
+  import { strategyName } from "../lib/strategies";
 
   const COLOUR_NAMES = ["orange", "blue", "green", "pink", "yellow", "violet"];
   /** Seconds a finished round stays on screen before "Play all rounds" moves on. */
@@ -368,7 +471,7 @@ const oodAllBelowTruth = sceneFiles
 
   function objectName(scene: ExperimentSceneV1, k: number): string {
     const o = scene.objects[k];
-    if (!o) return `Object ${k}`;
+    if (!o) return `Object ${k + 1}`;
     const colour = COLOUR_NAMES[o.id % COLOUR_NAMES.length] ?? "grey";
     return `${colour[0]?.toUpperCase()}${colour.slice(1)} ${o.shape === "box" ? "box" : "circle"}`;
   }
@@ -471,7 +574,7 @@ const oodAllBelowTruth = sceneFiles
     title.textContent = "Mass error over rounds";
     const desc = svg("desc", {});
     desc.textContent = (["a", "b"] as const)
-      .map((s, k) => `${runs[s].label}: ${series[k]!.map((v, r) => `round ${r} ${pct(v)}`).join(", ")}`)
+      .map((s, k) => `${strategyName(runs[s].name)}: ${series[k]!.map((v, r) => `round ${r} ${pct(v)}`).join(", ")}`)
       .join(". ");
     root.append(title, desc);
     for (let v = 0; v <= ymax + 1e-9; v += stepY) {
@@ -510,7 +613,7 @@ const oodAllBelowTruth = sceneFiles
       const sw = el("span", `xp-err-legend__swatch xp-err-legend__swatch--${s}`);
       sw.setAttribute("aria-hidden", "true");
       const v = runs[s].rounds[round]?.mass_rel_error;
-      li.append(sw, `${runs[s].label}: ${v === undefined ? "" : `${pct(v)} after round ${round}`}`);
+      li.append(sw, `${strategyName(runs[s].name)}: ${v === undefined ? "" : `${pct(v)} after round ${round}`}`);
       legend.append(li);
     });
     errorRoot.replaceChildren(legend, root);
@@ -571,8 +674,9 @@ const oodAllBelowTruth = sceneFiles
         const r = run(side);
         if (!r) continue;
         runs[side] = r;
-        part(side, "title").textContent = r.label;
-        part(side, "desc").textContent = index.strategies.find((s) => s.name === r.name)?.description ?? "";
+        part(side, "title").textContent = strategyName(r.name);
+        const desc = index.strategies.find((s) => s.name === r.name)?.description ?? "";
+        part(side, "desc").textContent = desc.charAt(0).toUpperCase() + desc.slice(1);
         finished[side] = false;
         players[side].setReplay(roundReplay(scene, r, round), { autoplay: false });
         if (play) players[side].play();
@@ -818,6 +922,48 @@ const oodAllBelowTruth = sceneFiles
 
   .xp__status {
     color: var(--error);
+  }
+
+  .xp__primer {
+    max-width: var(--measure);
+    padding: var(--space-4) var(--space-5);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--obj-1);
+    border-radius: var(--radius);
+  }
+
+  .xp__primer > * + * {
+    margin-top: var(--space-3);
+  }
+
+  .xp__primer-title {
+    font-size: 1.15rem;
+  }
+
+  .xp__primer-steps {
+    margin: 0;
+    padding-left: 1.25rem;
+  }
+
+  .xp__primer-steps li + li {
+    margin-top: var(--space-1);
+  }
+
+  .xp__primer-list {
+    margin: 0;
+  }
+
+  .xp__primer-list > div + div {
+    margin-top: var(--space-2);
+  }
+
+  .xp__primer-list dt {
+    font-weight: 650;
+  }
+
+  .xp__primer-list dd {
+    margin: 0;
   }
 
   .xp__table-wrap {

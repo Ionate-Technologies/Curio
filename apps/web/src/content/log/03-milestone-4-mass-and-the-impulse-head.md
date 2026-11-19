@@ -4,7 +4,7 @@ date: 2026-11-19
 summary: "The first context model learned a latent that encoded elasticity but almost no mass, so it failed the gate. The cause was in how experiments are recorded. An impulse-response head that has to predict launch speed fixed it in distribution, but not for objects that were never pushed and not for masses outside the training range."
 ---
 
-Milestone 4 asks whether Curio can infer hidden properties from experiments it has already seen. A context encoder reads past experiments on a scene and produces a latent vector z per object, and the graph model is conditioned on z. The gate, set before the work started, has two parts: a linear probe from z to the true mass must give a held-out R² clearly above zero (aiming high), and conditioning on z must lower rollout error compared with a no-z ablation trained for just as long on the same data. If the gate failed, the plan said to stop and diagnose before going on.
+Milestone 4 asks whether Curio can infer hidden properties from experiments it has already seen. A [context encoder](/glossary/#context-encoder) reads past experiments on a scene and produces a [latent](/glossary/#latent) vector z per object, and the graph model is conditioned on z. The gate, set before the work started, has two parts: a [linear probe](/glossary/#linear-probe) from z to the true mass must give a held-out [R²](/glossary/#r2) clearly above zero, aiming for 0.8 (the Results page uses 0.8 as its pass mark), and conditioning on z must lower rollout error compared with a no-z [ablation](/glossary/#ablation) trained for just as long on the same data. If the gate failed, the plan said to stop and diagnose before going on.
 
 ## The first run
 
@@ -18,7 +18,7 @@ This matters beyond the probe. The active-learning loop has to predict what a ca
 
 ## The fix
 
-The context model gained an impulse-response head: a small readout of inverse mass from z, trained to predict the pushed object's observed launch velocity. No labels are involved. The velocity before the push is available because, in the same scene, there are experiments where that object was not pushed. The rest of the training stayed as before, and the no-z ablation was continued for the same extra steps so the comparison stayed fair.
+The context model gained an [impulse-response head](/glossary/#impulse-head): a small readout of inverse mass from z, trained to predict the pushed object's observed launch velocity. No labels are involved. That needs the object's velocity just before the push, which is never recorded, because frames start just after it. But every experiment on a scene starts from the same state, so in an experiment where that object was not pushed, its first frame shows how it was moving at that moment without the push. That supplies the velocity before the push, and the difference is the launch speed the head must explain. The rest of the training stayed as before, and the no-z ablation was continued for the same extra steps so the comparison stayed fair.
 
 With the head, the mass probe rises steadily as the number of past experiments grows and clears the gate at the largest number evaluated. Rollout error with z stays below the ablation. The [Results page](/results/#m4) has the curves and confidence intervals.
 

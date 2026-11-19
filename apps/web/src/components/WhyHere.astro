@@ -1,0 +1,17 @@
+---
+/**
+ * The plain-language "why this page" line for a page on the reading path (TOUR in
+ * src/lib/site.ts): "Step n of N" plus what the page shows and why it matters. Place it in the
+ * page header, before any controls or charts.
+ */
+import { sitePath, TOUR, tourIndex } from "../lib/site";
+
+const k = tourIndex(sitePath(Astro.url.pathname));
+const stop = TOUR[k];
+if (!stop) throw new Error(`WhyHere: ${Astro.url.pathname} is not on the reading path (TOUR in src/lib/site.ts)`);
+---
+
+<p class="why-here" data-why-here>
+  <span class="why-here__step">Step {k} of {TOUR.length - 1}</span>
+  <span class="why-here__text">{stop.why}</span>
+</p>

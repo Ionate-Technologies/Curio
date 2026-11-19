@@ -1,0 +1,132 @@
+---
+/**
+ * Glossary: every technical term used on the site (src/lib/glossary.ts), grouped by topic, one
+ * anchor per term. Other pages link here with <Term id="...">.
+ */
+import Base from "../layouts/Base.astro";
+import WhyHere from "../components/WhyHere.astro";
+import { GLOSSARY } from "../lib/glossary";
+import { href } from "../lib/site";
+
+const total = GLOSSARY.reduce((n, g) => n + g.entries.length, 0);
+---
+
+<Base
+  title="Glossary"
+  description="Plain definitions of every technical term used on the Curio site, from world model and rollout to ensemble, prior and confidence interval."
+>
+  <div class="container">
+    <header class="prose">
+      <p class="eyebrow">Reference</p>
+      <h1>Glossary</h1>
+      <WhyHere />
+      <p class="lead">
+        {total} terms, each in one or two plain sentences, grouped by topic. For the ideas in order, read
+        <a href={href("/how-it-works/")}>How Curio works</a> first.
+      </p>
+      <nav aria-label="Topics" class="gl-toc">
+        <ul>
+          {GLOSSARY.map((g) => <li><a href={`#${g.id}`}>{g.title}</a></li>)}
+        </ul>
+      </nav>
+    </header>
+
+    {
+      GLOSSARY.map((g) => (
+        <section class="prose gl-group" aria-labelledby={g.id}>
+          <h2 id={g.id}>{g.title}</h2>
+          <dl class="gl-list">
+            {g.entries.map((e) => (
+              <div class="gl-entry" id={e.id}>
+                <dt>
+                  <a class="gl-anchor" href={`#${e.id}`}>{e.term}</a>
+                  {e.aka && e.aka.length > 0 && <span class="gl-aka muted"> (also: {e.aka.join(", ")})</span>}
+                </dt>
+                <dd>
+                  {e.def}
+                  {e.see && (
+                    <>
+                      {" "}
+                      <span class="gl-see">
+                        See: <a href={href(e.see.href)}>{e.see.label}</a>.
+                      </span>
+                    </>
+                  )}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ))
+    }
+  </div>
+</Base>
+
+<style>
+  .gl-toc ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2) var(--space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .gl-group {
+    margin-top: var(--space-7);
+  }
+
+  .gl-list {
+    margin: var(--space-4) 0 0;
+  }
+
+  .gl-entry {
+    padding: var(--space-3) 0;
+    border-top: 1px solid var(--border);
+    scroll-margin-top: var(--space-4);
+  }
+
+  .gl-entry:target {
+    background: var(--surface);
+    box-shadow: -0.75rem 0 0 var(--surface), 0.75rem 0 0 var(--surface);
+    border-left: 0;
+  }
+
+  .gl-entry:target dt::before {
+    content: "";
+    display: inline-block;
+    width: 0.6rem;
+    height: 0.6rem;
+    margin-right: var(--space-2);
+    border-radius: 50%;
+    background: var(--obj-0);
+    vertical-align: middle;
+  }
+
+  .gl-entry dt {
+    font-weight: 650;
+  }
+
+  .gl-anchor {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .gl-anchor:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--link-underline);
+  }
+
+  .gl-aka {
+    font-weight: 400;
+    font-size: 0.92rem;
+  }
+
+  .gl-entry dd {
+    margin: var(--space-1) 0 0;
+  }
+
+  .gl-see {
+    color: var(--muted);
+  }
+</style>

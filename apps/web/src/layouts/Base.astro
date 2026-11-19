@@ -8,6 +8,7 @@
  *
  * <main> is full width; wrap page content in <div class="container"> and use .prose for text.
  * A named slot "head" adds extra tags to <head>.
+ * Pages on the reading path (TOUR in src/lib/site.ts) get a "Next" link after their content.
  */
 import "../styles/global.css";
 import {
@@ -22,6 +23,7 @@ import {
   SITE_NAME,
 } from "../lib/site";
 import { OBJECT_COLOURS } from "../lib/palette";
+import TourNav from "../components/TourNav.astro";
 
 interface Props {
   title?: string;
@@ -29,7 +31,7 @@ interface Props {
 }
 
 const { title, description = SITE_DESCRIPTION } = Astro.props;
-const fullTitle = title ? `${title} | ${SITE_NAME}` : `${SITE_NAME}: a world model that runs its own experiments`;
+const fullTitle = title ? `${title} | ${SITE_NAME}` : `${SITE_NAME}: a learned physics model and a test of choosing experiments`;
 const canonical = new URL(Astro.url.pathname, Astro.site ?? Astro.url);
 
 const current = Astro.url.pathname.replace(/\/+$/, "") || "/";
@@ -87,6 +89,7 @@ const markColours = OBJECT_COLOURS.slice(0, 3);
     </header>
     <main id="main" tabindex="-1">
       <slot />
+      <TourNav />
     </main>
     <footer class="site-footer">
       <div class="container site-footer__inner">

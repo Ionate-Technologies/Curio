@@ -476,6 +476,27 @@ a.card:hover .card__title {
   text-decoration-color: var(--link-underline);
 }
 
+/* On a phone, keep the navigation to one row that scrolls sideways inside itself, instead of
+   wrapping to several rows above the content. The page itself never scrolls sideways. */
+@media (max-width: 40rem) {
+  .site-nav {
+    width: 100%;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    -webkit-mask-image: linear-gradient(to right, #000 85%, transparent);
+    mask-image: linear-gradient(to right, #000 85%, transparent);
+  }
+
+  .site-nav ul {
+    flex-wrap: nowrap;
+    padding-right: var(--space-6);
+  }
+
+  .site-nav a {
+    white-space: nowrap;
+  }
+}
+
 .site-nav a[aria-current="page"] {
   color: var(--text);
   font-weight: 600;
@@ -501,6 +522,127 @@ a.card:hover .card__title {
   flex-wrap: wrap;
   justify-content: space-between;
   gap: var(--space-2) var(--space-5);
+}
+
+/* --- Glossary terms (Term.astro) ------------------------------------------------------------ */
+a.term {
+  text-decoration-style: dotted;
+  text-decoration-thickness: 2px;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 0.22em;
+}
+
+a.term:hover {
+  text-decoration-style: solid;
+  text-decoration-color: var(--link-underline);
+}
+
+/* --- Reading path: "why this page" line (WhyHere.astro) and "Next" link (TourNav.astro) ----- */
+.why-here {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-width: var(--measure);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--obj-1);
+  border-radius: var(--radius);
+}
+
+.why-here__step {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tour-nav {
+  margin-top: var(--space-8);
+}
+
+.tour-nav__inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-width: var(--measure);
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--border);
+}
+
+.tour-nav__next {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--obj-0);
+  border-radius: var(--radius);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.tour-nav__next:hover {
+  border-color: var(--border-strong);
+  border-left-color: var(--obj-0);
+}
+
+.tour-nav__next:hover .tour-nav__title {
+  text-decoration: underline;
+  text-decoration-color: var(--link-underline);
+  text-underline-offset: 0.2em;
+}
+
+.tour-nav__kicker {
+  font-size: 0.8rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.tour-nav__title {
+  font-weight: 650;
+  font-size: 1.2rem;
+}
+
+.tour-nav__blurb {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+
+.tour-nav__prev {
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+/* --- Plain-language summary box ------------------------------------------------------------- */
+.plain {
+  max-width: var(--measure);
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--obj-2);
+  border-radius: var(--radius);
+}
+
+.plain > * + * {
+  margin-top: var(--space-3);
+}
+
+.plain ul {
+  padding-left: 1.25rem;
+  margin: 0;
+}
+
+.plain li + li {
+  margin-top: var(--space-2);
+}
+
+.plain__title {
+  font-size: 1.15rem;
 }
 
 @media (prefers-reduced-motion: reduce) {

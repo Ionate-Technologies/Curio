@@ -31,9 +31,9 @@ export interface Aim {
 /** Names of the palette colours by slot, for text that refers to an object. */
 export const COLOUR_NAMES: readonly string[] = ["orange", "blue", "green", "pink", "yellow", "violet"];
 
-/** "Object 2 (green box)". */
+/** "Object 3 (green box)" for slot 2: objects are numbered from 1 on every page. */
 export function objectName(slot: number, shape: string): string {
-  return `Object ${slot} (${COLOUR_NAMES[slot] ?? "grey"} ${shape})`;
+  return `Object ${slot + 1} (${COLOUR_NAMES[slot] ?? "grey"} ${shape})`;
 }
 
 /** Whole degrees in [0, 360) of an angle in radians. */

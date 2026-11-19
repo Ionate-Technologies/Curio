@@ -1,0 +1,21 @@
+---
+/**
+ * A technical term linked to its glossary entry, with the one-line definition as a tooltip.
+ * The build fails if the id is not in src/lib/glossary.ts.
+ *
+ *   <Term id="rollout">rollout</Term>
+ *   <Term id="ensemble" />            (link text defaults to the entry's term, lower-cased)
+ */
+import { glossaryEntry } from "../lib/glossary";
+import { href } from "../lib/site";
+
+interface Props {
+  id: string;
+}
+
+const { id } = Astro.props;
+const entry = glossaryEntry(id);
+const hasText = Astro.slots.has("default");
+---
+
+<a class="term" href={href(`/glossary/#${id}`)} title={entry.def}>{hasText ? <slot /> : entry.term.toLowerCase()}</a>

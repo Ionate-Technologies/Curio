@@ -1,0 +1,50 @@
+---
+/**
+ * "Next" (and "Previous") links along the reading path defined by TOUR in src/lib/site.ts.
+ * Rendered by the layout at the bottom of every page on the path; renders nothing elsewhere.
+ * Pages off the path can pass `from` to link onwards as if from that stop (log posts use
+ * from="/log/").
+ */
+import { href, sitePath, TOUR, tourIndex } from "../lib/site";
+
+interface Props {
+  /** Site-relative path to treat as the current stop (default: this page). */
+  from?: string;
+  /** Hide the "Previous" link. */
+  nextOnly?: boolean;
+}
+
+const { from, nextOnly = false } = Astro.props;
+const k = tourIndex(from ?? sitePath(Astro.url.pathname));
+const prev = k > 0 ? TOUR[k - 1] : undefined;
+const next = k >= 0 ? TOUR[k + 1] : undefined;
+const restart = k === TOUR.length - 1 ? TOUR[1] : undefined;
+---
+
+{
+  k >= 0 && (
+    <nav class="tour-nav container" aria-label="Reading path" data-tour-nav>
+      <div class="tour-nav__inner">
+        {next && (
+          <a class="tour-nav__next" href={href(next.href)} rel="next" data-tour-next>
+            <span class="tour-nav__kicker">Next, step {k + 1} of {TOUR.length - 1}</span>
+            <span class="tour-nav__title">{next.title}</span>
+            <span class="tour-nav__blurb">{next.blurb}</span>
+          </a>
+        )}
+        {restart && (
+          <a class="tour-nav__next" href={href(restart.href)} data-tour-next>
+            <span class="tour-nav__kicker">End of the reading path. Back to the start</span>
+            <span class="tour-nav__title">{restart.title}</span>
+            <span class="tour-nav__blurb">{restart.blurb}</span>
+          </a>
+        )}
+        {!nextOnly && prev && (
+          <p class="tour-nav__prev">
+            Previous: <a href={href(prev.href)} rel="prev">{prev.title}</a>
+          </p>
+        )}
+      </div>
+    </nav>
+  )
+}

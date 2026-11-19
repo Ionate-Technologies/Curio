@@ -1,12 +1,17 @@
 ---
-/** Research log index: every post in src/content/log/, newest first. */
+/**
+ * Research log index: every post in src/content/log/, oldest first, numbered. The posts tell one
+ * story in order (each refers to the previous or the next one), so a newcomer starts at post 1.
+ */
 import { getCollection } from "astro:content";
 import Base from "../../layouts/Base.astro";
+import WhyHere from "../../components/WhyHere.astro";
 import { href } from "../../lib/site";
 
-// Several posts can share a date; within a date the file name (numbered in order) decides.
+// Oldest first. Several posts can share a date; within a date the file name (numbered in order)
+// decides.
 const posts = (await getCollection("log")).sort(
-  (a, b) => b.data.date.getTime() - a.data.date.getTime() || b.id.localeCompare(a.id),
+  (a, b) => a.data.date.getTime() - b.data.date.getTime() || a.id.localeCompare(b.id),
 );
 const dateText = (d: Date) =>
   d.toLocaleDateString("en-GB", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" });
@@ -20,9 +25,18 @@ const dateText = (d: Date) =>
     <header class="prose log-head">
       <p class="eyebrow">Research log</p>
       <h1>Research log</h1>
+      <WhyHere />
       <p class="lead">
-        Notes on what was tried, what failed and why, in the order the work happened. Numbers live on the{" "}
+        Notes on what was tried, what failed and why, in the order the work happened. Read them from the
+        top: each post builds on the one before. Numbers live on the{" "}
         <a href={href("/results/")}>Results</a> page, where each one is read from the evaluation output.
+      </p>
+      <p>
+        <strong>In short:</strong> build the simulated world and its data; build models that predict
+        motion; teach a model to work out mass from past experiments; try letting it choose its own
+        experiments, which at first did worse than random; find out why; fix it and rerun; then test
+        it on unusual scenes. Unfamiliar terms are explained in the <a href={href("/glossary/")}>glossary</a>
+        and, in order, in <a href={href("/how-it-works/")}>How Curio works</a>.
       </p>
     </header>
 
@@ -31,8 +45,9 @@ const dateText = (d: Date) =>
         <p class="prose section muted">No posts yet.</p>
       ) : (
         <ol class="posts">
-          {posts.map((p) => (
+          {posts.map((p, k) => (
             <li class="post">
+              <p class="post__num muted">Post {k + 1} of {posts.length}</p>
               <time class="post__date muted" datetime={p.data.date.toISOString().slice(0, 10)}>
                 {dateText(p.data.date)}
               </time>
@@ -67,6 +82,13 @@ const dateText = (d: Date) =>
 
   .post > * + * {
     margin-top: var(--space-2);
+  }
+
+  .post__num {
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 
   .post__date {

@@ -11,6 +11,8 @@ import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
 import Metric from "../components/Metric.astro";
 import { lookup, lookupNumber } from "../lib/results";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
 import { href } from "../lib/site";
 
 // Context-budget rows of the impulse-head evaluation on the in-distribution test split.
@@ -31,6 +33,9 @@ const b10 = budgetKey(10);
 const notR2At10 = lookupNumber(`${b10}.impulse.mass.not.r2`);
 const commit = String(lookup("provenance.git_commit"));
 const dirty = lookup("provenance.git_dirty") === true;
+const membersRaw = lookup("active_learned.members");
+if (!Array.isArray(membersRaw)) throw new Error("results.json: active_learned.members is not a list");
+const nMembers = membersRaw.length;
 ---
 
 <Base
@@ -41,6 +46,7 @@ const dirty = lookup("provenance.git_dirty") === true;
     <section class="prose" aria-labelledby="guess-title">
       <p class="eyebrow">Hidden properties</p>
       <h1 id="guess-title">Guess the hidden mass</h1>
+      <WhyHere />
       <p class="lead">
         Every object in Curio's world has a mass that is never shown. Watch one experiment, decide how
         heavy you think each object is, then reveal the truth and see what Curio estimated.
@@ -49,6 +55,11 @@ const dirty = lookup("provenance.git_dirty") === true;
         In each experiment one object gets a single push at the start, marked by the red arrow on the
         first frame. A heavier object moves off more slowly after the same push. Objects that were not
         pushed only move when something hits them.
+      </p>
+      <p>
+        Masses have no real-world unit here; only ratios matter, so a mass of 2 is twice as heavy as a
+        mass of 1. Curio's estimates on this page come from a single Milestone 4 model, not from the
+        <Term id="ensemble">ensemble</Term> of {nMembers} models used on Watch Curio experiment.
       </p>
     </section>
 
@@ -102,7 +113,7 @@ const dirty = lookup("provenance.git_dirty") === true;
         <div class="note caveat guess-limit">
           <p>
             <strong>Curio's main known limitation.</strong> Curio reads mass from how an object responds
-            to a push. For an object it has not pushed yet, its estimate is in effect just its prior: a learned
+            to a push. For an object it has not pushed yet, its estimate is in effect just its <Term id="prior">prior</Term>: a learned
             default that comes out about the same for every such object, whatever its true mass.
             Collisions also carry some information about mass, but the table further down shows how little
             this model gets from them.
@@ -132,10 +143,17 @@ const dirty = lookup("provenance.git_dirty") === true;
         this page.
       </p>
       <p>
-        The estimate is read out of the model's per-object latent state by a head trained on observed
-        launch velocities; the true masses are never used in training. Over the
-        <Metric key={`${splitKey}.n_scenes`} digits={0} /> scenes of the in-distribution test split, the
-        median relative error of this estimate is:
+        How the estimate is made, in two steps. First, a network (the
+        <Term id="context-encoder">context encoder</Term>) reads the experiments seen so far and writes a
+        short list of numbers for each object, its <Term id="latent">latent</Term>. Second, a small extra
+        part of the model (the <Term id="impulse-head">impulse-response head</Term>) turns those numbers
+        into a mass. The head was trained to predict how fast a pushed object moves off; it never saw a
+        true mass, and the true masses are used only to score it.
+      </p>
+      <p>
+        Over the <Metric key={`${splitKey}.n_scenes`} digits={0} /> new scenes of the training kind (the
+        in-distribution <Term id="dataset">test split</Term>), the typical miss, the median
+        <Term id="relative-error">relative error</Term> (how far off as a share of the true mass), is:
       </p>
       <table>
         <caption class="visually-hidden">Median relative error of Curio's mass estimate</caption>
@@ -160,7 +178,8 @@ const dirty = lookup("provenance.git_dirty") === true;
         </tbody>
       </table>
       <p>
-        For never-pushed objects after 10 experiments, R² between estimate and truth is
+        For never-pushed objects after 10 experiments, <Term id="r2">R²</Term> between estimate and
+        truth (1 is perfect, 0 is no better than guessing the average) is
         <Metric key={`${b10}.impulse.mass.not.r2`} digits={2} />{
           notR2At10 < 0
             ? ", below zero: the estimates are worse than guessing the same average value for every object."
@@ -176,13 +195,16 @@ const dirty = lookup("provenance.git_dirty") === true;
     </section>
 
     <footer class="section prose guess-provenance">
-      <p class="muted">
-        <small>
-          Scenes and estimates: <span data-prov-guess>loading...</span> Summary numbers: src/data/results.json,
-          generated from commit <code>{commit.slice(0, 12)}</code>{dirty ? " (with uncommitted changes)" : ""}
-          by scripts/export_site_data.py.
-        </small>
-      </p>
+      <details class="muted">
+        <summary>Data sources</summary>
+        <p>
+          <small>
+            Scenes and estimates: <span data-prov-guess>loading...</span> Summary numbers: src/data/results.json,
+            generated from commit <code>{commit.slice(0, 12)}</code>{dirty ? " (with uncommitted changes)" : ""}
+            by scripts/export_site_data.py.
+          </small>
+        </p>
+      </details>
     </footer>
   </div>
 </Base>
@@ -325,7 +347,7 @@ const dirty = lookup("provenance.git_dirty") === true;
   function renderSliders(id: string, item: GuessItem, st: ItemState): void {
     const [lo, hi] = massRange(item);
     rangeHint.textContent =
-      `Masses in this world are drawn between ${fmtMass(lo)} and ${fmtMass(hi)} (the simulator's mass units). ` +
+      `Masses in this world are drawn between ${fmtMass(lo)} and ${fmtMass(hi)} (no real-world unit: only ratios matter). ` +
       "Use the sliders, or focus one and use the arrow keys.";
     slidersEl.replaceChildren();
     item.replay.objects.forEach((_, i) => {

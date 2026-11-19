@@ -1,84 +1,54 @@
 ---
 import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
-import { href, REPO_URL } from "../lib/site";
+import Term from "../components/Term.astro";
+import { href, REPO_URL, TOUR } from "../lib/site";
 import { OBJECT_COLOURS } from "../lib/palette";
 
-const cards = [
-  {
-    href: "/playground/",
-    title: "Playground",
-    body: "Pick a scene, push an object and watch the true physics play out.",
-  },
-  {
-    href: "/what-if/",
-    title: "What if",
-    body: "The same push in two worlds that differ in one hidden property of one object.",
-  },
-  {
-    href: "/truth-vs-curio/",
-    title: "Truth vs Curio",
-    body: "The recorded motion next to what the learned models predict for the same push.",
-  },
-  {
-    href: "/guess/",
-    title: "Guess the mass",
-    body: "Watch one experiment, guess the hidden masses, then compare with the truth and with Curio.",
-  },
-  {
-    href: "/experiment/",
-    title: "Watch Curio experiment",
-    body: "Round by round: which object each strategy chose to push, and how the mass estimates moved.",
-  },
-  {
-    href: "/results/",
-    title: "Results",
-    body: "Every number from the evaluation runs, with the settings that produced it and its caveats.",
-  },
-  {
-    href: "/log/",
-    title: "Research log",
-    body: "Dated notes on what was tried, what worked and what did not.",
-  },
-];
+// The reading path (src/lib/site.ts), without Home itself.
+const path = TOUR.slice(1);
 ---
 
 <Base>
   <div class="container">
-    <section class="prose" aria-labelledby="intro-title">
-      <p class="eyebrow">Open research project</p>
-      <h1 id="intro-title">Curio</h1>
-      <p class="lead">
-        Curio is a world model that learns 2D rigid-body physics by running its own experiments. It
-        watches circles and boxes slide, bounce and collide in a small simulated room, and it can push
-        any object to see what happens. Some properties of each object (mass, friction, bounciness) are
-        hidden and have to be worked out from how it moves. Everything is 2D, works from object states
-        rather than pixels, and is small enough to train on a laptop CPU.
-      </p>
-    </section>
-
-    <section class="section home-split" aria-labelledby="claim-title">
+    <section class="home-hero" aria-labelledby="intro-title">
       <div class="prose">
-        <h2 id="claim-title">The question under test</h2>
-        <p>
-          Curio is built to test one hypothesis, not to demonstrate a finished result:
+        <p class="eyebrow">Open research project</p>
+        <h1 id="intro-title">Curio</h1>
+        <p class="lead">
+          Curio is a learned model of a small simulated world of sliding, bouncing and colliding objects.
+          Each object has a mass, a friction and a bounciness that Curio cannot see. It has to work them out
+          from how objects move when pushed, and it can choose which pushes to make.
         </p>
-        <blockquote class="hypothesis">
-          An agent that chooses its own experiments works out hidden physical properties faster, and
-          predicts new scenes better, than one that experiments at random.
-        </blockquote>
         <p>
-          The evidence so far supports part of it. On the training distribution, with mass as the hidden
-          property, choosing experiments beats choosing them at random. But the experiment-choosing scores
-          that work mostly reproduce a simple hand-written rule, "push each object once", so it is not yet
-          shown that a learned sense of uncertainty beats a simple rule. On scenes that shift one property
-          outside the training range, choosing experiments still beats random, but against the simple rule
-          the learned scores win narrowly on some shifts and lose on heavier objects, which the model cannot
-          estimate. The first version of those scores
-          did worse than random, for a reason the log explains. The
-          <a href={href("/results/")}>Results</a> page gives the numbers and their caveats, and the
-          Status section below says what has and has not been done.
+          It is a <Term id="world-model">world model</Term>: a program that predicts what will happen next
+          when you take an action, so that actions can be tried in imagination before they are tried for
+          real.
         </p>
+        <div class="home-question">
+          <p class="home-question__label">The question under test</p>
+          <blockquote class="hypothesis">
+            Does an agent that chooses its own experiments work out hidden physical properties faster, and
+            predict new scenes better, than one that experiments at random?
+          </blockquote>
+        </div>
+        <div class="home-answer">
+          <p class="home-answer__label">The answer so far: partly</p>
+          <ul>
+            <li>Choosing which object to push beats pushing at random, for working out mass.</li>
+            <li>
+              But the learned ways of choosing mostly do what a simple hand-written rule does ("push each
+              object once"), and only slightly better in some settings. That <Term id="learned-curiosity">learned curiosity</Term>
+              beats a simple rule is not shown.
+            </li>
+            <li>
+              The first version of those learned choices did worse than random. The cause was found; the
+              corrected version works by being given the range that masses are drawn from, not by
+              something it learned.
+            </li>
+            <li>On objects heavier than any it trained on, Curio's mass estimates stay far off whatever it chooses.</li>
+          </ul>
+        </div>
       </div>
       <div class="home-player">
         <ReplayPlayer
@@ -91,125 +61,155 @@ const cards = [
           push; faint lines trace each object's path so far. Each colour marks one object throughout
           the site.
         </ReplayPlayer>
+        <p class="home-cta">
+          <a class="home-cta__link" href={href("/how-it-works/")}>Start here: how Curio works</a>
+          <span class="muted">Ten short sections, from what a world model is to what was found.</span>
+        </p>
       </div>
     </section>
 
     <section class="section" aria-labelledby="explore-title">
-      <h2 id="explore-title">Explore</h2>
-      <ul class="cards home-cards">
+      <h2 id="explore-title">Read the site in order</h2>
+      <p class="muted home-path-note">
+        Each page ends with a link to the next one. After How it works, the pages let you try each idea in
+        turn: the world, prediction, hidden mass, choosing experiments, and then the evidence.
+      </p>
+      <ol class="cards home-cards">
         {
-          cards.map((c, k) => (
+          path.map((c, k) => (
             <li>
               <a class="card" href={href(c.href)} style={`--card-accent:${OBJECT_COLOURS[k % OBJECT_COLOURS.length]}`}>
+                <span class="card__step num">{k + 1}</span>
                 <span class="card__title">{c.title}</span>
-                <span class="card__body">{c.body}</span>
+                <span class="card__body">{c.blurb}</span>
               </a>
             </li>
           ))
         }
-      </ul>
+      </ol>
     </section>
 
     <section class="section prose" aria-labelledby="status-title">
       <h2 id="status-title">Status</h2>
-      <p>This summary follows the project README, which is updated with each milestone.</p>
-
-      <h3>Done</h3>
-      <ul>
-        <li>
-          A deterministic simulated environment (Pymunk), datasets of single and repeated experiments,
-          and test splits that each shift one property out of the training range: mass, friction,
-          elasticity, or the number of objects.
-        </li>
-        <li>
-          Baselines: constant velocity (no physics), an oracle that re-simulates with the true
-          properties, a physics engine with properties fitted from experiments, and an MLP.
-        </li>
-        <li>
-          A graph dynamics model that has lower rollout error than the MLP on every test split,
-          including scenes with more objects than it was trained on.
-        </li>
-        <li>
-          A context encoder that infers a per-object latent from past experiments. At the largest
-          number of past experiments evaluated, it passes the project's gate: a linear probe recovers
-          mass from the latent, and conditioning on the latent lowers rollout error.
-        </li>
-        <li>
-          An active-learning loop that compares strategies for choosing experiments: random, a hand-written
-          heuristic, and model-based scores (ensemble disagreement and information gain) that use a small
-          ensemble of independently trained learned models.
-        </li>
-        <li>
-          A comparison over several seeds on the training distribution. The model-based scores, once
-          corrected to treat never-pushed objects as maximally uncertain about mass, beat random on mass
-          error and on predicting held-out experiments, over most of the budget range.
-        </li>
-        <li>
-          The same comparison on four out-of-distribution presets (heavier objects, higher friction,
-          bouncier objects, more objects). Choosing experiments beats random on mass error early on every
-          one of them.
-        </li>
-      </ul>
-
-      <h3>Not done, or not yet in Curio's favour</h3>
-      <div class="note caveat">
-        <p>
-          <strong>Learned curiosity has not been shown to beat a simple rule.</strong> The corrected
-          model-based scores track the hand-written heuristic "push each object once" closely, and their
-          margin over it is small. What drives them is a prior over never-pushed objects taken from the
-          training mass range, which is knowledge handed to the agent. Out of distribution the margin
-          holds for higher friction and more objects, vanishes for bouncier objects, and reverses for
-          heavier objects, where the model does not extrapolate and every strategy stays far from the
-          true masses.
-        </p>
-        <p>
-          The original model-based scores, which read the ensemble members' disagreement as uncertainty,
-          did worse than random, and still do with independently trained members: on an object nobody
-          has pushed, every member predicts the same average mass, so they agree exactly where the
-          uncertainty is largest. The ensemble is also still over-confident.
-        </p>
-      </div>
-      <ul>
-        <li>
-          The planned full comparison, with more seeds and many more scenes, has not been run; each
-          out-of-distribution preset was run once, at the same scale as the training-range run.
-        </li>
-        <li>The write-up and the release of model weights and data have not started.</li>
-        <li>
-          This website is being built. Pages appear only when the evaluation output they depend on
-          exists.
-        </li>
-      </ul>
       <p>
-        The code, configurations and the commands that produce every number are in the
-        <a href={REPO_URL}>repository</a>.
+        The project is staged in six steps, called milestones. In one line each (the words are explained
+        in <a href={href("/how-it-works/")}>How it works</a>):
+      </p>
+      <ol class="home-status">
+        <li><strong>Done.</strong> A simulated world, and many recorded experiments in it.</li>
+        <li><strong>Done.</strong> Simple methods to compare against.</li>
+        <li><strong>Done.</strong> A learned model that predicts motion better than those simple methods.</li>
+        <li>
+          <strong>Done.</strong> The model can work out an object's mass from experiments it has seen, for
+          objects that were pushed and masses like those it trained on.
+        </li>
+        <li>
+          <strong>Partly done.</strong> Choosing experiments beats random choice, but has not been shown to
+          beat the simple rule "push each object once". Run at a smaller scale than planned.
+        </li>
+        <li>
+          <strong>Not started</strong>, apart from this website: the write-up and the release of the trained
+          models and data.
+        </li>
+      </ol>
+      <p>
+        The details are in <a href={href("/how-it-works/#milestones")}>How it works, section 10</a> and on
+        <a href={href("/results/")}>Results</a>. The code, configurations and the commands that produce
+        every number are in the <a href={REPO_URL}>repository</a>.
       </p>
     </section>
   </div>
 </Base>
 
 <style>
-  .home-split {
+  .home-hero {
     display: grid;
     gap: var(--space-6);
     align-items: start;
   }
 
   @media (min-width: 60rem) {
-    .home-split {
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    .home-hero {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     }
   }
 
+  .home-player {
+    min-width: 0;
+  }
+
   .hypothesis {
-    margin: var(--space-4) 0;
+    margin: var(--space-2) 0 0;
     padding: var(--space-3) var(--space-5);
     border-left: 4px solid var(--obj-1);
     background: var(--surface);
     font-size: 1.1rem;
   }
 
-  .home-player {
-    min-width: 0;
+  .home-question__label,
+  .home-answer__label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .home-answer {
+    padding: var(--space-3) var(--space-5) var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--caveat-rule);
+    border-radius: var(--radius);
+  }
+
+  .home-answer ul {
+    margin: var(--space-2) 0 0;
+    padding-left: 1.25rem;
+  }
+
+  .home-answer li + li {
+    margin-top: var(--space-2);
+  }
+
+  .home-cta {
+    margin-top: var(--space-5);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2) var(--space-4);
+  }
+
+  .home-cta__link {
+    display: inline-block;
+    padding: var(--space-2) var(--space-4);
+    background: var(--text);
+    color: var(--bg);
+    font-weight: 650;
+    text-decoration: none;
+    border-radius: var(--radius);
+  }
+
+  .home-cta__link:hover {
+    text-decoration: underline;
+    text-decoration-color: var(--link-underline);
+  }
+
+  .home-path-note {
+    margin-top: var(--space-2);
+    max-width: var(--measure);
+  }
+
+  .home-cards {
+    margin-top: var(--space-4);
+  }
+
+  .home-status li + li {
+    margin-top: var(--space-2);
+  }
+
+  .card__step {
+    color: var(--muted);
+    font-weight: 700;
   }
 </style>

@@ -2,6 +2,7 @@
 /** One research log post, rendered from src/content/log/<id>.md. */
 import { getCollection, render, type CollectionEntry } from "astro:content";
 import Base from "../../layouts/Base.astro";
+import TourNav from "../../components/TourNav.astro";
 import { href } from "../../lib/site";
 
 export async function getStaticPaths() {
@@ -10,7 +11,7 @@ export async function getStaticPaths() {
   );
   return posts.map((post, k) => ({
     params: { slug: post.id },
-    props: { post, prev: posts[k - 1] ?? null, next: posts[k + 1] ?? null },
+    props: { post, prev: posts[k - 1] ?? null, next: posts[k + 1] ?? null, number: k + 1, total: posts.length },
   }));
 }
 
@@ -18,9 +19,11 @@ interface Props {
   post: CollectionEntry<"log">;
   prev: CollectionEntry<"log"> | null;
   next: CollectionEntry<"log"> | null;
+  number: number;
+  total: number;
 }
 
-const { post, prev, next } = Astro.props;
+const { post, prev, next, number, total } = Astro.props;
 const { Content } = await render(post);
 const dateText = post.data.date.toLocaleDateString("en-GB", {
   year: "numeric",
@@ -33,7 +36,7 @@ const dateText = post.data.date.toLocaleDateString("en-GB", {
 <Base title={post.data.title} description={post.data.summary}>
   <div class="container">
     <article class="prose post">
-      <p class="eyebrow"><a href={href("/log/")}>Research log</a></p>
+      <p class="eyebrow"><a href={href("/log/")}>Research log</a>, post {number} of {total}</p>
       <h1>{post.data.title}</h1>
       <p class="muted">
         <time datetime={post.data.date.toISOString().slice(0, 10)}>{dateText}</time>
@@ -53,16 +56,19 @@ const dateText = post.data.date.toLocaleDateString("en-GB", {
       }
       {
         next && (
-          <p>
-            Later: <a href={href(`/log/${next.id}/`)}>{next.data.title}</a>
-          </p>
+          <a class="post-next" href={href(`/log/${next.id}/`)} rel="next" data-log-next>
+            <span class="post-next__kicker">Next post, {number + 1} of {total}</span>
+            <span class="post-next__title">{next.data.title}</span>
+          </a>
         )
       }
       <p>
-        <a href={href("/log/")}>All posts</a> · <a href={href("/results/")}>Results</a>
+        <a href={href("/log/")}>All posts</a> · <a href={href("/results/")}>Results</a> ·{" "}
+        <a href={href("/glossary/")}>Glossary</a>
       </p>
     </nav>
   </div>
+  {!next && <TourNav from="/log/" nextOnly />}
 </Base>
 
 <style>
@@ -74,6 +80,36 @@ const dateText = post.data.date.toLocaleDateString("en-GB", {
 
   .post-nav > * + * {
     margin-top: var(--space-2);
+  }
+
+  .post-next {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--obj-0);
+    border-radius: var(--radius);
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .post-next__kicker {
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .post-next__title {
+    font-weight: 650;
+  }
+
+  .post-next:hover .post-next__title {
+    text-decoration: underline;
+    text-decoration-color: var(--link-underline);
   }
 
   .post :global(h2) {

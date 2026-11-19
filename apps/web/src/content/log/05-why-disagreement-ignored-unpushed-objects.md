@@ -8,18 +8,18 @@ The previous post blamed the negative result mainly on an over-confident ensembl
 
 ## The cause
 
-Each ensemble member is a point-estimate regressor. When it has seen an object only sitting still or being bumped, it has no evidence about that object's mass, so it falls back on its learned prior and reads off the population-average mass. Every member learned the same prior from the same data, so every member gives the same answer. Their spread on a never-pushed object is therefore close to zero, which is exactly where the true uncertainty is largest.
+Each ensemble member is a [point estimate](/glossary/#point-estimate): a network that outputs a single number per object, one best guess with no statement of how sure it is. When it has seen an object only sitting still or being bumped, it has no evidence about that object's mass, so it falls back on its learned [prior](/glossary/#prior) and reads off the average mass of the training scenes. Every member learned the same prior from the same data, so every member gives the same answer. Their spread on a never-pushed object is therefore close to zero, which is exactly where the true uncertainty is largest.
 
 The two scores inherited this directly:
 
 - **Disagreement** scored a push by how much the members' predicted positions differed. Members agree on never-pushed objects, so pushes on them scored low, and the strategy steered towards objects that had already been pushed, where the members had something to disagree about. The raw position variance also grows with the size of the push and with late, chaotic frames that say little about any property.
 - **Information gain** scored a push by how much it would shrink the members' disagreement about mass. On a never-pushed object there is no disagreement to shrink, and an imagined first push makes the members' estimates differ, so the first push of an object scored as negative information. That is backwards.
 
-Ensemble disagreement is not a posterior. It measures how much the members differ, not how much is unknown, and the two come apart precisely on objects nobody has looked at.
+Ensemble disagreement is not a [posterior](/glossary/#posterior), the uncertainty that the evidence actually leaves. It measures how much the members differ, not how much is unknown, and the two come apart precisely on objects nobody has looked at.
 
 ## The correction
 
-Both scores now treat a never-pushed object as having the full prior uncertainty of log-mass under the scene generator. That is knowledge of the mass range, handed to the agent; it is not a label. The member spread is used only for objects that have been pushed, with a small floor.
+Both scores now treat a never-pushed object as having the full prior uncertainty of its [log mass](/glossary/#log-mass) over the range the scene generator draws masses from. That is knowledge of the mass range, handed to the agent; it is not a label. The member spread is used only for objects that have been pushed, with a small minimum so it never counts as exactly zero.
 
 - Disagreement now prefers pushing the object whose mass is most uncertain by that measure, with a small bonus for early disagreement about the outcome, scaled so it does not grow with push strength.
 - Information gain now credits the first push of an object with the drop from the prior uncertainty to whatever spread the members are left with.

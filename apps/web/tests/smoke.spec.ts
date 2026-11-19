@@ -528,3 +528,175 @@ test(
     expect(await gap()).toBeLessThan(500);
   },
 );
+
+// --- Reading path: How it works, Glossary, "Step n" lines and "Next" links -------------------------
+
+const LEARN_PAGES = [
+  { path: "/how-it-works/", name: "how-it-works" },
+  { path: "/glossary/", name: "glossary" },
+] as const;
+
+/** The reading path, in the order of TOUR in src/lib/site.ts. */
+const TOUR_PATHS = [
+  "/",
+  "/how-it-works/",
+  "/what-if/",
+  "/playground/",
+  "/gallery/",
+  "/truth-vs-curio/",
+  "/guess/",
+  "/experiment/",
+  "/results/",
+  "/log/",
+  "/glossary/",
+] as const;
+
+for (const scheme of ["light", "dark"] as const) {
+  test.describe(`reading-path pages (${scheme})`, () => {
+    test.use({ colorScheme: scheme });
+    for (const p of LEARN_PAGES) {
+      test(`${p.name} loads cleanly`, async ({ page, baseURL }) => {
+        const problems = watch(page, baseURL!);
+        await page.goto(p.path);
+        await page.waitForLoadState("networkidle");
+        await expect(page.locator("h1")).toHaveCount(1);
+        await expect(page.locator("[data-why-here]")).toHaveCount(1);
+        expect(problems).toEqual([]);
+      });
+    }
+  });
+}
+
+test.describe("reading-path pages at phone width", () => {
+  test.use({ viewport: { width: 360, height: 740 } });
+  for (const p of LEARN_PAGES) {
+    test(`${p.name} has no horizontal scroll at 360 px`, async ({ page }) => {
+      await page.goto(p.path);
+      await page.waitForLoadState("networkidle");
+      expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    });
+  }
+});
+
+test("How it works is first in the navigation and linked from the home page's first screen", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/");
+  await expect(page.locator(".site-nav a").first()).toHaveText("How it works");
+  const cta = page.locator('main a[href$="/how-it-works/"]').first();
+  await expect(cta).toBeInViewport();
+  await cta.click();
+  await expect(page).toHaveURL(/\/how-it-works\/$/);
+  await expect(page.locator("h1")).toHaveText("How Curio works");
+});
+
+test("How it works plays a recorded scene, draws its diagrams and its results chart", async ({ page }) => {
+  await page.goto("/how-it-works/");
+  await expect(page.locator("#hiw-player [data-player-counter]")).not.toHaveText("-- / --", { timeout: 15_000 });
+  for (const id of ["world-model", "world", "seen-hidden", "predict", "infer", "experiment", "choose", "found", "limits"]) {
+    await expect(page.locator(`h2#${id}`)).toHaveCount(1);
+  }
+  expect(await page.locator(".roll__step").count()).toBe(4);
+  expect(await page.locator(".loop__step").count()).toBe(4);
+  const chart = page.locator("#hiw-mass svg[role=img], .hiw-chart svg[role=img]").first();
+  await expect(chart).toBeVisible();
+  // Numbers in the findings come from results.json (formatted as percentages).
+  await expect(page.locator(".hiw-findings")).toContainText(/\d+(\.\d)?%/);
+});
+
+test("the Next links walk the whole reading path in order", async ({ page }) => {
+  const visited: string[] = [];
+  await page.goto("/");
+  for (let k = 0; k < TOUR_PATHS.length; k++) {
+    const path = new URL(page.url()).pathname;
+    visited.push(path);
+    if (path !== "/") await expect(page.locator("[data-why-here]")).toContainText(`Step ${k} of ${TOUR_PATHS.length - 1}`);
+    const next = page.locator("[data-tour-next]");
+    await expect(next).toHaveCount(1);
+    if (k === TOUR_PATHS.length - 1) {
+      // The last stop points back to the start of the explainer.
+      await expect(next).toHaveAttribute("href", /\/how-it-works\/$/);
+      break;
+    }
+    await Promise.all([page.waitForURL((u) => u.pathname !== path), next.click()]);
+  }
+  expect(visited).toEqual([...TOUR_PATHS]);
+});
+
+test("research log posts read in order and the last one leads on to the glossary", async ({ page }) => {
+  await page.goto("/log/");
+  await expect(page.locator(".post__num").first()).toContainText("Post 1 of");
+  await page.locator('main .post__title a[href*="/log/0"]').first().click();
+  await expect(page).toHaveURL(/\/log\/01-/);
+  let posts = 1;
+  while ((await page.locator("[data-log-next]").count()) > 0) {
+    const before = page.url();
+    await Promise.all([page.waitForURL((u) => u.href !== before), page.locator("[data-log-next]").click()]);
+    posts += 1;
+    expect(posts).toBeLessThan(50);
+  }
+  expect(posts).toBeGreaterThanOrEqual(7);
+  await expect(page.locator("[data-tour-next]")).toHaveAttribute("href", /\/glossary\/$/);
+});
+
+test("every glossary link on the site points to an entry that exists", async ({ page }) => {
+  const targets = new Set<string>();
+  for (const path of [...TOUR_PATHS, "/log/05-why-disagreement-ignored-unpushed-objects/"]) {
+    await page.goto(path);
+    const hrefs = await page.locator('main a[href*="/glossary/#"]').evaluateAll((as) =>
+      as.map((a) => new URL((a as HTMLAnchorElement).href).hash.slice(1)),
+    );
+    hrefs.forEach((h) => targets.add(h));
+  }
+  expect(targets.size).toBeGreaterThan(30);
+  await page.goto("/glossary/");
+  const missing: string[] = [];
+  for (const id of targets) {
+    if ((await page.locator(`[id="${id}"]`).count()) !== 1) missing.push(id);
+  }
+  expect(missing).toEqual([]);
+});
+
+test.describe("screenshots of reading-path pages", () => {
+  test.skip(!process.env.SCREENSHOTS, "set SCREENSHOTS=1 to write screenshots");
+  for (const scheme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      for (const p of [...LEARN_PAGES, { path: "/", name: "home" }] as const) {
+        test(`screenshot ${p.name} ${width} ${scheme}`, async ({ page }) => {
+          mkdirSync(SCREENSHOT_DIR, { recursive: true });
+          await page.emulateMedia({ colorScheme: scheme });
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(p.path);
+          await page.waitForLoadState("networkidle");
+          await page.waitForTimeout(800);
+          await page.screenshot({ path: join(SCREENSHOT_DIR, `${p.name}-${width}-${scheme}.png`), fullPage: true });
+        });
+      }
+    }
+  }
+});
+
+test("on a phone the navigation is one row that scrolls inside itself", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const nav = page.locator(".site-nav");
+  const navBox = await nav.boundingBox();
+  const linkBox = await page.locator(".site-nav a").first().boundingBox();
+  expect(navBox && linkBox && navBox.height < 2 * linkBox.height).toBeTruthy();
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+});
+
+test("research log links are root-relative, so they work with or without a trailing slash", async ({ page }) => {
+  for (const slug of ["04-first-active-loop-negative-result", "05-why-disagreement-ignored-unpushed-objects"]) {
+    await page.goto(`/log/${slug}`);
+    const relative = await page.locator("main article a[href^='..'], main a[href^='../']").count();
+    expect(relative).toBe(0);
+    await expect(page.locator('main a[href="/log/06-rerun-with-independent-members/"]').first()).toHaveCount(1);
+  }
+});
+
+test("each strategy has one display name across pages", async ({ page }) => {
+  for (const path of ["/how-it-works/", "/experiment/", "/results/"]) {
+    await page.goto(path);
+    await expect(page.locator("main")).toContainText("Simple rule (heuristic)");
+  }
+});

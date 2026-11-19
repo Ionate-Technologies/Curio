@@ -11,7 +11,26 @@ import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
 import Metric from "../components/Metric.astro";
 import { lookup } from "../lib/results";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
 import { href } from "../lib/site";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { readPublicJson } from "../lib/publicData";
+
+/** How many recorded frames each model is given before it rolls out on its own (one value for
+ * every exported prediction file, or the build fails). */
+const historyValues = new Set(
+  readdirSync(join(process.cwd(), "public", "predictions"))
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => (readPublicJson(`predictions/${f}`) as { history?: unknown }).history),
+);
+const historyN = [...historyValues][0];
+if (historyValues.size !== 1 || typeof historyN !== "number") {
+  throw new Error("public/predictions: the files must share one numeric history length");
+}
+const NUMBER_WORDS = ["zero", "one", "two", "three", "four", "five"];
+const historyText = historyN === 1 ? "the first recorded frame" : `the first ${NUMBER_WORDS[historyN] ?? String(historyN)} recorded frames`;
 
 interface Row {
   name: string;
@@ -73,10 +92,21 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
     <header class="prose">
       <p class="eyebrow">Milestone 3: first world model</p>
       <h1>Truth vs Curio</h1>
+      <WhyHere />
       <p class="lead">
         The filled shapes are the recorded motion. The outlines are what a model predicts for the
-        same push. Pick a scene and a model, then scrub through the frames to see where the two part
-        ways.
+        same push, frame after frame, each frame built on its own previous prediction (a
+        <Term id="rollout">rollout</Term>). Pick a scene and a model, then scrub through the frames to
+        see where the two part ways.
+      </p>
+      <p class="note tvc__models-note">
+        <strong>The models on this page predict motion only.</strong> None of them is told, or tries to
+        work out, any object's mass, friction or elasticity: the two learned models must predict a
+        collision as if every object were average, and constant velocity ignores collisions entirely. <strong>{models[0].label}</strong> is Curio's world model (Milestone 3);
+        the <strong>{models[1].label}</strong> is a simpler learned model kept for comparison; and
+        <strong>{models[2].label}</strong> uses no physics at all. The later model that works out mass
+        from past experiments is on <a href={href("/guess/")}>Guess the hidden mass</a> and
+        <a href={href("/experiment/")}>Watch Curio experiment</a>.
       </p>
     </header>
 
@@ -146,15 +176,19 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
     <section class="section prose" aria-labelledby="tvc-what">
       <h2 id="tvc-what">What you are seeing</h2>
       <p>
-        Each model is given the first observed frames and the push, and nothing else. From then on it
+        Each model is given {historyText} (taken just after the push, so they already show its effect)
+        and where the walls and ramps are, and nothing else. From then on it
         predicts every frame from its own previous prediction, never from the truth, so a small error
         early on is carried into every later frame and errors compound. Models in this version do not
         predict rotation, so each outline keeps the angle it had in the last observed frame.
       </p>
       <p>
-        <strong>{models[0].label}</strong> is Curio's Milestone 3 world model: a message-passing
-        network over objects, ramps and walls. The <strong>{models[1].label}</strong> is a learned
-        baseline that sees all objects as one flat vector. <strong>{models[2].label}</strong> is not
+        <strong>{models[0].label}</strong> is Curio's Milestone 3 world model, a
+        <Term id="graph-model">message-passing network</Term>: each object is a node, objects near each
+        other exchange learned messages, and a nearby ramp or wall sends one to the object, before each
+        object's next move is predicted. The <strong>{models[1].label}</strong> (<Term id="mlp">multilayer perceptron</Term>)
+        is a learned <Term id="baseline">baseline</Term>, a simpler method kept for comparison, that
+        sees all objects packed into one long list of numbers. <strong>{models[2].label}</strong> is not
         learned at all: it keeps every object moving with its last observed velocity, the floor any
         model must beat. None of them sees mass, friction or elasticity.
       </p>
@@ -169,15 +203,17 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
         grows from the first predicted frame.
       </p>
       <p>
-        Over the whole in-distribution test split (<Metric key="baselines.splits.test_id.n" digits={0} />
+        Over the whole in-distribution <Term id="dataset">test split</Term>, new scenes of the training
+        kind (<Metric key="baselines.splits.test_id.n" digits={0} />
         experiments), the mean position error {horizon} frames into a rollout is
         <Metric key={`${id.graph}.${roll}`} digits={1} unit="px" /> for the graph model,
         <Metric key={`${id.mlp}.${roll}`} digits={1} unit="px" /> for the MLP and
         <Metric key={`${id.cv}.${roll}`} digits={1} unit="px" /> for constant velocity. The graph
-        model's contact-event F1 is <Metric key={`${id.graph}.contact_f1`} digits={2} />; the oracle,
+        model's <Term id="contact-f1">contact-event F1</Term> (a 0-to-1 score for predicting when
+        collisions start; 1 is perfect) is <Metric key={`${id.graph}.contact_f1`} digits={2} />; the <Term id="oracle">oracle</Term>,
         which re-runs the true engine with the true properties, scores
         <Metric key={`${id.oracle}.contact_f1`} digits={2} />. On scenes with bouncier objects than in
-        training (the elasticity out-of-distribution split), its {horizon}-frame error rises to
+        training (the elasticity <Term id="ood">out-of-distribution</Term> split), its {horizon}-frame error rises to
         <Metric key={`${id.graphElast}.${roll}`} digits={1} unit="px" />.
       </p>
 
@@ -185,9 +221,11 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
         <p><strong>Read the chart with care.</strong></p>
         <ul>
           <li>
-            The chart shows one scene, rolled out from frame 0. The averages above come from the
-            evaluation protocol, which starts rollouts at frames {rolloutStarts} and averages over
-            thousands of experiments. The two are not directly comparable.
+            The chart shows one scene, rolled out once from its start. The averages above come from
+            the standard test on <a href={href("/results/#baselines")}>Results</a>, which starts a
+            rollout at several points in each experiment (frames {rolloutStarts}), so that it scores
+            predictions from mid-flight too, and averages over thousands of experiments. The two are
+            not directly comparable.
           </li>
           <li>
             These scenes were picked by a fixed rule that requires several collisions, so they are
@@ -200,15 +238,18 @@ const commit = provenance.git_commit ? provenance.git_commit.slice(0, 7) : "unkn
         </ul>
       </aside>
 
-      <p class="muted tvc__provenance">
-        Data: scenes and predictions exported by <code>scripts/export_site_data.py</code>; the model
-        checkpoints are listed below once a scene loads. Aggregate numbers from
-        <code>{baselineSources}</code>, exported at commit <code>{commit}</code>{
-          provenance.git_dirty ? " (with uncommitted changes)" : ""
-        } on <time datetime={provenance.generated_at}>{provenance.generated_at}</time>. See
-        <a href={href("/results/")}>Results</a> for every split.
-        <span id="tvc-checkpoints"></span>
-      </p>
+      <details class="muted tvc__provenance">
+        <summary>Data sources</summary>
+        <p>
+          Data: scenes and predictions exported by <code>scripts/export_site_data.py</code>; the model
+          checkpoints are listed below once a scene loads. Aggregate numbers from
+          <code>{baselineSources}</code>, exported at commit <code>{commit}</code>{
+            provenance.git_dirty ? " (with uncommitted changes)" : ""
+          } on <time datetime={provenance.generated_at}>{provenance.generated_at}</time>. See
+          <a href={href("/results/")}>Results</a> for every split.
+          <span id="tvc-checkpoints"></span>
+        </p>
+      </details>
     </section>
   </div>
 </Base>

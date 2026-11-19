@@ -10,7 +10,14 @@
  */
 import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
 import { href } from "../lib/site";
+import { lookupNumber } from "../lib/results";
+
+// Training mass range, so the page can say when world B's mass lies outside it.
+const trainMassLo = lookupNumber("m4.ood_mass.train_mass_range.0");
+const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
 ---
 
 <Base
@@ -21,14 +28,16 @@ import { href } from "../lib/site";
     <section class="prose" aria-labelledby="wi-title">
       <p class="eyebrow">What if</p>
       <h1 id="wi-title">Same push, one hidden difference</h1>
+      <WhyHere />
       <p class="lead">
         The two scenes below look identical, and at the start they are: same objects, same places. In
-        world B one object has a different mass, friction or elasticity. Drag a push on either world
+        world B one object has a different mass, friction or elasticity (bounciness). Drag a push on either world
         and both run it.
       </p>
       <p>
         A still picture cannot show mass, friction or bounciness; they only show up when something
-        moves, collides or slides. That is why Curio learns by running experiments instead of looking.
+        moves, collides or slides. That is why Curio has to run experiments: its
+        <Term id="hidden-properties">hidden properties</Term> can only be read from motion.
       </p>
     </section>
 
@@ -42,26 +51,36 @@ import { href } from "../lib/site";
         <legend>Hidden property</legend>
         <label class="wi-radio"><input type="radio" name="wi-prop" value="mass" checked /><span>Mass</span></label>
         <label class="wi-radio"><input type="radio" name="wi-prop" value="friction" /><span>Friction</span></label>
-        <label class="wi-radio"><input type="radio" name="wi-prop" value="elasticity" /><span>Elasticity</span></label>
+        <label class="wi-radio"><input type="radio" name="wi-prop" value="elasticity" /><span>Elasticity (bounciness)</span></label>
       </fieldset>
       <div class="wi-field wi-value">
         <label for="wi-value">
           Value in world B <output class="num" id="wi-value-out" for="wi-value"></output>
         </label>
-        <input id="wi-value" type="range" min="0" max="1" step="0.01" value="0.5" disabled />
+        <input
+          id="wi-value"
+          type="range"
+          min="0"
+          max="1"
+          step="0.01"
+          value="0.5"
+          data-train-mass-lo={trainMassLo}
+          data-train-mass-hi={trainMassHi}
+          disabled
+        />
         <p class="muted wi-small" id="wi-compare" aria-live="polite"></p>
       </div>
     </section>
 
     <div class="wi-worlds">
       <div class="wi-world">
-        <h2 class="wi-world__title"><span class="wi-tag">A</span> As generated</h2>
+        <h2 class="wi-world__title"><span class="wi-tag">A</span> World A: the original scene</h2>
         <ReplayPlayer id="wi-a" label="World A: the scene as generated" autoplay={false}>
           Filled shapes: world A. Dashed: the changed object in world B.
         </ReplayPlayer>
       </div>
       <div class="wi-world">
-        <h2 class="wi-world__title"><span class="wi-tag">B</span> One property changed</h2>
+        <h2 class="wi-world__title"><span class="wi-tag">B</span> World B: one property changed</h2>
         <ReplayPlayer
           id="wi-b"
           class="wi-follower"
@@ -108,7 +127,9 @@ import { href } from "../lib/site";
         </li>
         <li>
           Change an object that is never pushed or hit: the two worlds stay the same, and nothing in
-          the motion reveals the property.
+          the motion reveals the property. This is why an object nobody pushes keeps an unknown mass, and
+          why the first experiment-choosing scores, which ignored such objects, did worse than random
+          (see <a href={href("/log/05-why-disagreement-ignored-unpushed-objects/")}>log post 5</a>).
         </li>
         <li>Change elasticity, then push the object into a wall or the floor and watch the bounce.</li>
       </ul>
@@ -117,6 +138,10 @@ import { href } from "../lib/site";
         runs in the last floating-point bits, and every number published on this site comes from
         evaluation runs on a desktop machine. For pushes on scenes of your choice, use the
         <a href={href("/playground/")}>Playground</a>.
+      </p>
+      <p>
+        Choosing which object to push, so that the hidden difference shows up, is exactly the job Curio
+        does on <a href={href("/experiment/")}>Watch Curio experiment</a>.
       </p>
     </section>
   </div>
@@ -172,6 +197,8 @@ import { href } from "../lib/site";
   const DEFAULT_SCENE = { seed: 3, preset: "train" };
   /** Below this gap (px) the two worlds count as the same. */
   const SAME_PX = 0.5;
+  const trainMassLo = Number(el<HTMLInputElement>("wi-value").dataset.trainMassLo);
+  const trainMassHi = Number(el<HTMLInputElement>("wi-value").dataset.trainMassHi);
   const BUSY_MESSAGE_MS = 250;
 
   void (async () => {
@@ -242,11 +269,15 @@ import { href } from "../lib/site";
       const k = targetIndex();
       const obj = worldA?.objects[k];
       const orig = originalValue();
-      const who = obj ? objectName(obj.id, obj.shape) : `Object ${k}`;
+      const who = obj ? objectName(obj.id, obj.shape) : `Object ${k + 1}`;
       compareLine.textContent =
         orig === null
           ? ""
-          : `${who}, ${prop}: ${fmt(orig)} in world A, ${fmt(value)} in world B. Everything else is the same.`;
+          : `${who}, ${prop}: ${fmt(orig)} in world A, ${fmt(value)} in world B. Everything else is the same.${
+              prop === "mass" && (value < trainMassLo || value > trainMassHi)
+                ? ` The slider goes beyond the masses used in training (${fmt(trainMassLo)} to ${fmt(trainMassHi)}) so the difference is easy to see; ${fmt(value)} is outside that range.`
+                : ""
+            }`;
     }
 
     function resetValue(): void {
@@ -348,7 +379,7 @@ import { href } from "../lib/site";
       const pushText = push
         ? (() => {
             const o = worldA.objects[push.object_id];
-            const who = o ? objectName(o.id, o.shape).replace(/^Object/, "object") : `object ${push.object_id}`;
+            const who = o ? objectName(o.id, o.shape).replace(/^Object/, "object") : `object ${push.object_id + 1}`;
             return `your push on ${who}, direction ${degrees(push.angle)} degrees, strength ${Math.round(push.magnitude)}`;
           })()
         : "no push yet";

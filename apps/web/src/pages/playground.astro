@@ -10,6 +10,8 @@
  */
 import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
 import { href, REPO_URL } from "../lib/site";
 ---
 
@@ -21,10 +23,16 @@ import { href, REPO_URL } from "../lib/site";
     <section class="prose" aria-labelledby="pg-title">
       <p class="eyebrow">Playground</p>
       <h1 id="pg-title">Push an object and watch what happens</h1>
+      <WhyHere />
       <p class="lead">
         Every scene is a closed 2D box with a few circles and boxes, and sometimes ramps. Each object
-        has a mass, a friction and a bounciness that you cannot see. Pick a scene, drag from an object
-        to push it, and watch the motion that the physics engine computes.
+        has a mass, a friction and a bounciness (elasticity) that you cannot see. Pick a scene, drag from
+        an object to push it, and watch the motion that the physics engine computes.
+      </p>
+      <p>
+        Every push you make is one <Term id="experiment">experiment</Term>, the same kind Curio runs. Curio
+        is given the positions and speeds you see here, never the hidden properties. No learned model
+        runs on this page: it is the true simulator only.
       </p>
     </section>
 
@@ -74,7 +82,10 @@ import { href, REPO_URL } from "../lib/site";
           <form id="pg-scene-form" class="pg-form" aria-label="Any scene">
             <p class="muted pg-small">
               Or any scene from the environment, simulated in this browser (this starts live physics
-              if it is not running):
+              if it is not running). A <Term id="preset">preset</Term> is a family of scenes: the
+              training kind, or one with a single property moved outside the training range. The
+              <Term id="seed">seed</Term> picks one scene from it; the same seed always gives the same
+              scene.
             </p>
             <label class="pg-field">
               <span>Preset</span>
@@ -138,7 +149,9 @@ import { href, REPO_URL } from "../lib/site";
             </div>
             <p class="muted pg-small">
               Direction is in degrees, counter-clockwise from pointing right. Strength is the size of
-              the impulse, limited to the range the environment allows.
+              the <Term id="impulse">impulse</Term> (a sudden push: it changes the object's velocity by
+              the push divided by its mass), limited to the range the environment allows. "Dataset's
+              push" replays the push recorded for this scene in the dataset.
             </p>
           </form>
         </section>
@@ -278,7 +291,7 @@ import { href, REPO_URL } from "../lib/site";
       const a = replay.action;
       if (!a) return "no push";
       const obj = replay.objects.find((o) => o.id === a.object_id);
-      const who = obj ? objectName(obj.id, obj.shape).replace(/^Object/, "object") : `object ${a.object_id}`;
+      const who = obj ? objectName(obj.id, obj.shape).replace(/^Object/, "object") : `object ${a.object_id + 1}`;
       const what = source === "dataset" ? "the dataset's push" : "your push";
       return `${what} on ${who}, direction ${degrees(a.angle)} degrees, strength ${Math.round(a.magnitude)}`;
     }
@@ -374,7 +387,7 @@ import { href, REPO_URL } from "../lib/site";
       seedInput.value = String(seed);
 
       const where = opts.origin === "recorded" ? "Recorded scene" : "Simulated in this browser";
-      nowLine.textContent = `${where}: preset ${preset}, seed ${seed}, ${describeAction(replay, opts.source)}.`;
+      nowLine.textContent = `${where}: ${presetName(preset)}, seed ${seed}, ${describeAction(replay, opts.source)}.`;
       setHint(replay.action ? null : "Drag from an object to push it, or press Play to watch it with no push.");
       renderHidden();
       updateButtons();
@@ -539,6 +552,18 @@ import { href, REPO_URL } from "../lib/site";
       magOut.value = String(Math.round(aim.magnitude));
     }
 
+    /** Plain name of a preset id for the status line ("ood_mass" -> "heavier objects (out of distribution)"). */
+    function presetName(preset: string): string {
+      const names: Record<string, string> = {
+        train: "training-kind scene",
+        ood_mass: "heavier objects (out of distribution)",
+        ood_friction: "higher friction (out of distribution)",
+        ood_elasticity: "bouncier objects (out of distribution)",
+        ood_objects: "more objects (out of distribution)",
+      };
+      return names[preset] ?? `preset ${preset}`;
+    }
+
     function describePreset(): void {
       if (!manifest) return;
       const presets = manifest.env.presets;
@@ -562,7 +587,7 @@ import { href, REPO_URL } from "../lib/site";
       const keys = Object.keys(labels) as (keyof PresetRanges)[];
       if (!train || name === "train") {
         const shown: (keyof PresetRanges)[] = ["mass", "friction", "elasticity", "n_objects"];
-        presetDesc.textContent = `The training distribution: ${shown.map((k) => `${labels[k]} ${fmtRange(r[k])}`).join(", ")}.`;
+        presetDesc.textContent = `The kind of scene the models were trained on: ${shown.map((k) => `${labels[k]} ${fmtRange(r[k])}`).join(", ")}.`;
         return;
       }
       const diff = keys.filter((k) => r[k][0] !== train[k][0] || r[k][1] !== train[k][1]);

@@ -8,7 +8,7 @@ The previous post ended with a result on the training distribution: the correcte
 
 ## What was run
 
-The same comparison as before, with the same five independently trained ensemble members, the same six strategies and the same number of scenes and seeds, on four scene presets instead of the training one. Each preset moves exactly one range of the scene generator outside what the members were trained on: heavier objects, higher friction, bouncier objects, or more objects per scene. The members never saw any of these scenes in training. Only mass is scored, because the learned model has no explicit estimate of friction or elasticity, so on those two presets the shifted property is only felt through its effect on the mass estimate and on prediction.
+The same comparison as before, with the same five independently trained ensemble members, the same six strategies and the same number of scenes and seeds, on four scene presets instead of the training one. Each [preset](/glossary/#preset) moves exactly one range of the scene generator outside what the members were trained on: heavier objects, higher friction, bouncier objects, or more objects per scene. The members never saw any of these scenes in training. Only mass is scored, because the learned model has no explicit estimate of friction or elasticity, so on those two presets the shifted property is only felt through its effect on the mass estimate and on prediction.
 
 ## Choosing experiments still beats random
 

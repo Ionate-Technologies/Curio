@@ -1,0 +1,1193 @@
+---
+/**
+ * How Curio works: the explainer a newcomer reads first. One section per question, each with a
+ * concrete example before any term of art; terms link to the glossary.
+ *
+ * Every measured number comes from src/data/results.json through lookup()/lookupNumber(). Each
+ * sentence that states a finding is guarded: if the data stops supporting it, the build fails
+ * here instead of publishing a stale claim.
+ */
+import Base from "../layouts/Base.astro";
+import ReplayPlayer from "../components/ReplayPlayer.astro";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
+import LineChart from "../components/charts/LineChart.astro";
+import type { ChartSeries } from "../components/charts/scale";
+import { formatNumber, lookup, lookupNumber } from "../lib/results";
+import { href } from "../lib/site";
+import { STRATEGY_NAME } from "../lib/strategies";
+
+// --- Small typed helpers ------------------------------------------------------------------------
+
+const pct = (v: number, digits = 0): string => formatNumber(v, { percent: true, unit: "%", digits });
+const int = (v: number): string => formatNumber(v, { digits: 0 });
+const px = (v: number): string => formatNumber(v, { digits: v < 1 ? 2 : v < 10 ? 1 : 0, unit: "px" });
+
+function arr(key: string): unknown[] {
+  const v = lookup(key);
+  if (!Array.isArray(v)) throw new Error(`results.json: "${key}" is not a list`);
+  return v;
+}
+
+interface CurvePoint {
+  budget: number;
+  mean: number;
+  ci: number;
+  diff: number | null;
+  diffCi: number | null;
+}
+function curve(run: string, strategy: string, metric = "mass_rel"): CurvePoint[] {
+  const key = `${run}.curves.${strategy}.${metric}`;
+  return arr(key).map((p, i) => {
+    const rec = p as Record<string, unknown>;
+    const hasDiff = typeof rec.diff === "number";
+    return {
+      budget: lookupNumber(`${key}.${i}.budget`),
+      mean: lookupNumber(`${key}.${i}.mean`),
+      ci: lookupNumber(`${key}.${i}.ci`),
+      diff: hasDiff ? lookupNumber(`${key}.${i}.diff`) : null,
+      diffCi: hasDiff ? lookupNumber(`${key}.${i}.diff_ci`) : null,
+    };
+  });
+}
+function last<T>(xs: readonly T[], what: string): T {
+  const x = xs[xs.length - 1];
+  if (x === undefined) throw new Error(`how-it-works: ${what} is empty`);
+  return x;
+}
+/** Paired difference against the heuristic at the final budget (strategy minus heuristic). */
+function vsHeuristicFinal(run: string, strategy: string): { diff: number; ci: number; budget: number } {
+  const key = `${run}.paired_against.heuristic.${strategy}.mass_rel`;
+  const n = arr(key).length;
+  return {
+    diff: lookupNumber(`${key}.${n - 1}.diff`),
+    ci: lookupNumber(`${key}.${n - 1}.diff_ci`),
+    budget: lookupNumber(`${key}.${n - 1}.budget`),
+  };
+}
+function guard(ok: boolean, claim: string): void {
+  if (!ok) throw new Error(`how-it-works: results.json no longer supports the sentence "${claim}"; rewrite it.`);
+}
+
+// --- The world -------------------------------------------------------------------------------------
+
+const worldW = lookupNumber("baselines.units.world.0");
+const worldH = lookupNumber("baselines.units.world.1");
+
+// --- Prediction (Milestones 2 and 3) --------------------------------------------------------------
+
+const trainN = lookupNumber("baselines.checkpoints.graph.train_data.n");
+const testN = lookupNumber("baselines.splits.test_id.n");
+const baseModels = arr("baselines.splits.test_id.models").map((_, i) => {
+  const name = lookup(`baselines.splits.test_id.models.${i}.name`);
+  return { name: typeof name === "string" ? name : "", key: `baselines.splits.test_id.models.${i}.metrics` };
+});
+const modelKey = (name: string): string => {
+  const m = baseModels.find((x) => x.name === name);
+  if (!m) throw new Error(`how-it-works: no "${name}" row in baselines.splits.test_id`);
+  return m.key;
+};
+const graphKey = modelKey("graph");
+const cvKey = modelKey("constant_velocity");
+const roll1 = lookupNumber(`${graphKey}.rollout@1`);
+const roll10 = lookupNumber(`${graphKey}.rollout@10`);
+const roll50 = lookupNumber(`${graphKey}.rollout@50`);
+const cv50 = lookupNumber(`${cvKey}.rollout@50`);
+guard(roll1 < roll10 && roll10 < roll50, "errors grow the further ahead it predicts");
+guard(roll50 < cv50, "the graph model beats constant velocity at 50 frames");
+
+// --- Inferring mass (Milestone 4) -----------------------------------------------------------------
+
+const ihKey = "m4.impulse_head.splits.multi_test_id";
+const ihBudgets = arr(`${ihKey}.by_budget`).map((_, i) => ({ budget: lookupNumber(`${ihKey}.by_budget.${i}.budget`), key: `${ihKey}.by_budget.${i}` }));
+const ihMax = ihBudgets.reduce((a, b) => (b.budget > a.budget ? b : a));
+const ihPushed = lookupNumber(`${ihMax.key}.impulse.mass.pushed.rel_median`);
+const ihNever = lookupNumber(`${ihMax.key}.impulse.mass.not.rel_median`);
+const ihScenes = lookupNumber("provenance.sections.m4.n_scenes_per_split.multi_test_id");
+guard(ihNever > 2 * ihPushed, "never-pushed objects are estimated much worse than pushed ones");
+
+const trainMassLo = lookupNumber("m4.ood_mass.train_mass_range.0");
+const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
+const oodMassLo = lookupNumber("m4.ood_mass.ood_mass_range.0");
+const oodMassHi = lookupNumber("m4.ood_mass.ood_mass_range.1");
+
+// --- Choosing experiments (Milestone 5) ------------------------------------------------------------
+
+const AL = "active_learned";
+const nScenes = lookupNumber(`${AL}.n_scenes`);
+const nSeeds = arr(`${AL}.seeds`).length;
+const nMembers = arr(`${AL}.members`).length;
+const nCandidates = lookupNumber(`${AL}.settings.n_candidates`);
+const budget = lookupNumber(`${AL}.budget`);
+
+const LABEL: Record<string, string> = { ...STRATEGY_NAME };
+const shown = ["random", "heuristic", "info_gain", "info_gain_naive"] as const;
+const curves = Object.fromEntries(shown.map((s) => [s, curve(AL, s)])) as Record<(typeof shown)[number], CurvePoint[]>;
+const prior = curves.random[0]?.mean;
+if (prior === undefined) throw new Error("how-it-works: empty random curve");
+
+const chartSeries: ChartSeries[] = shown.map((s, k) => ({
+  label: LABEL[s] ?? s,
+  style: k,
+  muted: s === "info_gain_naive",
+  points: curves[s].map((p) => ({ x: p.budget, y: p.mean, lo: p.mean - p.ci, hi: p.mean + p.ci })),
+}));
+
+/** A few pushes in: the budget at which the claim is easiest to see, fixed in advance. */
+const EARLY = 3;
+const early = (s: (typeof shown)[number]): CurvePoint => {
+  const p = curves[s].find((c) => c.budget === EARLY);
+  if (!p) throw new Error(`how-it-works: no budget ${EARLY} for ${s}`);
+  return p;
+};
+const final = (s: (typeof shown)[number]): CurvePoint => last(curves[s], `${s} curve`);
+
+guard(Math.abs(early("heuristic").mean - early("info_gain").mean) < 0.02, "the rule reaches about the same error after a few pushes too");
+
+/** Clearly better than random (paired 95% interval below zero) at some budget up to 5. */
+const beatsRandomEarly = (run: string, s: string): boolean =>
+  curve(run, s).some((p) => p.budget >= 1 && p.budget <= 5 && p.diff !== null && p.diffCi !== null && p.diff + p.diffCi < 0);
+/** Clearly worse than random at the final budget. */
+const worseThanRandomAtEnd = (run: string, s: string): boolean => {
+  const p = last(curve(run, s), `${run} ${s}`);
+  return p.diff !== null && p.diffCi !== null && p.diff - p.diffCi > 0;
+};
+
+guard(
+  ["heuristic", "info_gain", "disagreement"].every((s) => beatsRandomEarly(AL, s)),
+  "choosing beats random on the training kind of scene",
+);
+guard(
+  ["info_gain_naive", "disagreement_naive"].every((s) => worseThanRandomAtEnd(AL, s)),
+  "the original spread-only scores end worse than random",
+);
+const igVsHeur = vsHeuristicFinal(AL, "info_gain");
+guard(igVsHeur.diff < 0 && Math.abs(igVsHeur.diff) < 0.5 * final("heuristic").mean, "information gain ends slightly ahead of the simple rule");
+
+const OOD = "active_learned_ood";
+const oodPresets = arr(`${OOD}.presets`).map((p) => String(p));
+const oodRun = (p: string) => `${OOD}.runs.${p}`;
+guard(
+  oodPresets.length === 4 && oodPresets.every((p) => ["heuristic", "info_gain"].every((s) => beatsRandomEarly(oodRun(p), s))),
+  "choosing beats random early on all four shifted presets",
+);
+if (!oodPresets.includes("ood_mass")) throw new Error("how-it-works: no ood_mass run in results.json");
+const heavy = oodRun("ood_mass");
+const heavyFinal = ["random", "heuristic", "info_gain", "disagreement"].map((s) => last(curve(heavy, s), `ood_mass ${s}`).mean);
+const heavyLo = Math.min(...heavyFinal);
+const heavyHi = Math.max(...heavyFinal);
+const heavyNaive = ["info_gain_naive", "disagreement_naive"].map((s) => last(curve(heavy, s), `ood_mass ${s}`).mean);
+guard(heavyNaive.every((m) => m > heavyHi), "on heavier objects the original scores end further off still");
+guard(heavyLo > 0.25, "on heavier objects every strategy stays far from the true masses");
+guard(
+  ["info_gain", "disagreement"].every((st) => {
+    const d = vsHeuristicFinal(heavy, st);
+    return d.diff - d.ci > 0;
+  }),
+  "on heavier objects the learned scores lose to the simple rule",
+);
+const vsRule = (p: string, s: string): "ahead" | "behind" | "tie" => {
+  if (!oodPresets.includes(p)) throw new Error(`how-it-works: no ${p} run in results.json`);
+  const d = vsHeuristicFinal(oodRun(p), s);
+  return d.diff + d.ci < 0 ? "ahead" : d.diff - d.ci > 0 ? "behind" : "tie";
+};
+guard(
+  vsRule("ood_friction", "info_gain") === "ahead" && vsRule("ood_objects", "info_gain") === "ahead",
+  "information gain keeps a small lead over the rule on higher friction and more objects",
+);
+guard(vsRule("ood_elasticity", "info_gain") === "tie", "information gain ties the rule on bouncier objects");
+guard(vsRule("ood_elasticity", "disagreement") === "behind", "disagreement loses to the rule on bouncier objects");
+guard(
+  ["info_gain", "disagreement"].every((s) => worseThanRandomAtEnd(heavy, s)),
+  "on heavier objects both learned scores end slightly worse than random",
+);
+const earlyIg = curve(AL, "info_gain").find((p) => p.budget === 3);
+guard(
+  earlyIg !== undefined && earlyIg.diff !== null && earlyIg.diffCi !== null && earlyIg.diff + earlyIg.diffCi < 0,
+  "after 3 pushes information gain is clearly ahead of random, scene by scene",
+);
+guard(lookup(`${ihMax.key}.probe.passes_mass_gate`) === true, "Milestone 4 passes its gate at the largest budget");
+guard(lookup(`${modelKey("fitted_engine")}`) === null, "the fitted engine is not yet scored in the prediction tables");
+
+const MILESTONES = [
+  { n: 1, name: "A simulated world and recorded data", status: "Done", page: { href: "/playground/", label: "Playground" } },
+  {
+    n: 2,
+    name: "Simple baselines to compare against",
+    status: "Done, except that the fitted engine is not yet scored in the prediction tables (it is used in the experiment loop)",
+    page: { href: "/results/#baselines", label: "Results" },
+  },
+  { n: 3, name: "A learned world model that predicts motion", status: "Done", page: { href: "/truth-vs-curio/", label: "Truth vs Curio" } },
+  {
+    n: 4,
+    name: "Working out hidden properties from past experiments",
+    status: "Done: passes its gate at the largest number of past experiments tested",
+    page: { href: "/guess/", label: "Guess the hidden mass" },
+  },
+  {
+    n: 5,
+    name: "Choosing experiments, compared with random choice",
+    status: "Partly done: run at a smaller scale than planned",
+    page: { href: "/experiment/", label: "Watch Curio experiment" },
+  },
+  {
+    n: 6,
+    name: "Write-up, released models and data, public website",
+    status: "Website built; the write-up and the release of models and data have not started",
+    page: null,
+  },
+];
+---
+
+<Base
+  title="How Curio works"
+  description="What a world model is, what Curio sees and what is hidden from it, how it predicts, how it works out hidden mass, how it chooses experiments, and what was found."
+>
+  <div class="container hiw">
+    <header class="prose">
+      <p class="eyebrow">Start here</p>
+      <h1>How Curio works</h1>
+      <WhyHere />
+      <p class="lead">
+        Curio is a small research project about one question: if a learning system can choose its own
+        experiments, does it work out the hidden properties of things faster than one that experiments at
+        random? This page explains the whole project in plain words, one question per section. Each
+        section links to a page where you can try the idea yourself.
+      </p>
+      <nav class="hiw-toc" aria-label="On this page">
+        <ol>
+          <li><a href="#world-model">What is a world model, and why would you want one?</a></li>
+          <li><a href="#world">What world does Curio live in?</a></li>
+          <li><a href="#seen-hidden">What can it see, and what is hidden?</a></li>
+          <li><a href="#predict">How does it predict?</a></li>
+          <li><a href="#infer">How does it work out what it cannot see?</a></li>
+          <li><a href="#experiment">What does it mean to run an experiment?</a></li>
+          <li><a href="#choose">How does it decide which experiment to run?</a></li>
+          <li><a href="#found">What did we find?</a></li>
+          <li><a href="#limits">What this is not</a></li>
+          <li><a href="#milestones">How the work was staged</a></li>
+        </ol>
+      </nav>
+    </header>
+
+    <!-- 1 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="world-model">
+      <p class="hiw-num">1</p>
+      <h2 id="world-model">What is a world model, and why would you want one?</h2>
+      <p>
+        Before you throw a ball to a friend, you can picture roughly where it will land. Before you push
+        a full box and an empty one, you expect the full one to move less. You are running a small
+        simulation in your head: a model of how the world responds to what you do.
+      </p>
+      <p>
+        A <strong>world model</strong> is a program that does the same thing. Given the current state of
+        things and an action, it predicts what happens next. That is useful whenever acting for real is
+        slow, costly or risky: with a world model, a system can try actions in imagination first, compare
+        their outcomes, and only then act. Researchers use world models for planning in robotics and in
+        game-playing programs, for example.
+      </p>
+      <p>
+        Curio's world model is mostly <em>learned</em>. It is made of small
+        <Term id="neural-network">neural networks</Term>: functions with many adjustable numbers that are
+        tuned on examples until their outputs match. It was shown many recorded examples of objects being
+        pushed, and adjusted until its predictions matched them. Two simple pieces are built in rather than
+        learned: a push changes the pushed object's velocity by the push divided by its mass (only the mass
+        is learned), and each prediction is a learned correction to "keep moving at the same velocity".
+        Everything else, including collisions, gravity, sliding and bouncing, is learned. Curio then uses
+        the model for one specific job: imagining what each possible push would reveal, so it can decide
+        which experiment to run next.
+      </p>
+    </section>
+
+    <!-- 2 ------------------------------------------------------------------------------------- -->
+    <section class="hiw-sec hiw-split" aria-labelledby="world">
+      <div class="prose">
+        <p class="hiw-num">2</p>
+        <h2 id="world">What world does Curio live in?</h2>
+        <p>
+          A side view of a closed box, {int(worldW)} by {int(worldH)} pixels, with gravity pulling down. Each
+          scene has a few circles and boxes, and sometimes one or two ramps. Walls, a floor and a ceiling
+          keep everything in view.
+        </p>
+        <p>
+          The motion is computed by a physics <Term id="simulator">simulator</Term> (the open-source engine
+          Pymunk). In this project the simulator plays the part of the real world: it is the truth that
+          Curio's predictions and estimates are checked against. It is <Term id="deterministic">deterministic</Term>:
+          the same scene and the same push always produce exactly the same motion.
+        </p>
+        <p>
+          Everything is deliberately small: flat 2D, a handful of objects, one push at a time. Small enough
+          to run on an ordinary computer, and to check every result. You can push objects yourself in the
+          <a href={href("/playground/")}>Playground</a>, and browse recorded scenes in the
+          <a href={href("/gallery/")}>Gallery</a>.
+        </p>
+      </div>
+      <div class="hiw-player">
+        <ReplayPlayer id="hiw-player" indexEntry="train-4" loop label="A recorded scene: circles and boxes in a closed box, one of them pushed">
+          One recorded experiment. The red arrow on the first frame is the push; the faint lines trace
+          each object's path so far.
+        </ReplayPlayer>
+      </div>
+    </section>
+
+    <!-- 3 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="seen-hidden">
+      <p class="hiw-num">3</p>
+      <h2 id="seen-hidden">What can it see, and what is hidden?</h2>
+      <p>
+        Two balls of the same size can have different masses. You cannot tell by looking at them. You can
+        tell by pushing both equally hard: the heavier one moves off more slowly. Curio is in the same
+        position.
+      </p>
+    </section>
+
+    <figure class="hiw-fig hiw-sees" aria-labelledby="sees-cap">
+      <div class="sees-card sees-card--seen">
+        <div class="sees-card__head">
+          <svg class="sees-icon" viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+            <path class="ico-line" d="M3 20 C 10 9, 30 9, 37 20 C 30 31, 10 31, 3 20 Z" />
+            <circle class="ico-fill" cx="20" cy="20" r="6" />
+          </svg>
+          <h3>Given to the model</h3>
+        </div>
+        <ul>
+          <li>Each object's <strong>position</strong> and <strong>velocity</strong>, at every frame</li>
+          <li>Its <strong>angle</strong> and <strong>spin</strong></li>
+          <li>Its <strong>shape</strong> (circle or box) and <strong>size</strong></li>
+          <li>Where the <strong>walls, floor, ceiling and ramps</strong> are</li>
+          <li>The <strong>push</strong>: which object, which direction, how hard</li>
+        </ul>
+        <p class="muted">As numbers, not as a picture or a video.</p>
+      </div>
+      <div class="sees-card sees-card--hidden">
+        <div class="sees-card__head">
+          <svg class="sees-icon" viewBox="0 0 40 40" width="36" height="36" aria-hidden="true">
+            <rect class="ico-line" x="9" y="18" width="22" height="17" rx="3" />
+            <path class="ico-line" d="M14 18 V13 a6 6 0 0 1 12 0 V18" />
+            <circle class="ico-fill" cx="20" cy="26.5" r="2.5" />
+          </svg>
+          <h3>Hidden from the model</h3>
+        </div>
+        <ul>
+          <li><strong>Mass</strong>: how heavy each object is</li>
+          <li><strong>Friction</strong>: how much it resists sliding</li>
+          <li><strong>Elasticity</strong>, or bounciness: how much speed it keeps when it bounces</li>
+        </ul>
+        <p class="muted">Stored separately, and used only to score Curio's guesses afterwards.</p>
+      </div>
+      <figcaption id="sees-cap" class="muted">
+        What Curio is given about a scene, and what it must work out. Every frame of every experiment gives
+        the left-hand list; the right-hand list never reaches any model.
+      </figcaption>
+    </figure>
+
+    <div class="prose hiw-after">
+      <p>
+        This split is a hard rule in the code: the <Term id="hidden-properties">hidden properties</Term>
+        never enter anything a model is given. The only way to learn about them is to watch how objects
+        move after a push, which is exactly what the <a href={href("/what-if/")}>What if</a> page lets you
+        see: two scenes that look identical but differ in one hidden property behave differently once
+        something moves.
+      </p>
+    </div>
+
+    <!-- 4 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="predict">
+      <p class="hiw-num">4</p>
+      <h2 id="predict">How does it predict?</h2>
+      <p>
+        One step at a time. Given where every object is and how fast it is moving now, where will each
+        one be a sixtieth of a second later? That single step is the basic prediction.
+      </p>
+      <p>
+        Curio's world model does this with a <Term id="graph-model">graph dynamics model</Term>. It treats
+        each object as a point in a network. Objects that are close to each other exchange short learned
+        messages about their relative position and speed, and a nearby wall, floor, ceiling or ramp sends
+        a message to the object (walls never move, so they only send). Each object's next move is predicted
+        from the messages it receives. Because the same rule is used for every pair of nearby things, the
+        model works for any number of objects, including more than it saw in training.
+      </p>
+      <p>
+        It was <Term id="training">trained</Term> on {int(trainN)} recorded experiments, each a random push
+        in a random scene: its internal numbers were adjusted until its predicted next frames matched the
+        recorded ones. That training happened once, before any of the experiments described below.
+      </p>
+      <p>
+        To predict a whole experiment, the model predicts one frame, then uses its own prediction as the
+        starting point for the next, and so on. This is called a <Term id="rollout">rollout</Term>. Any
+        small mistake is carried forward into every later frame, so errors grow the further ahead it
+        predicts.
+      </p>
+    </section>
+
+    <figure class="hiw-fig" aria-labelledby="roll-cap">
+      <ol class="roll">
+        {
+          [0, 1, 2, 3].map((t) => {
+            const drift = [0, 3, 8, 16][t] ?? 0;
+            const cx = 22 + t * 22;
+            const cy = 52 - t * 9 + t * t * 3;
+            return (
+              <li class="roll__step">
+                <svg class="roll__svg" viewBox="0 0 120 80" aria-hidden="true">
+                  <rect class="roll__frame" x="1" y="1" width="118" height="78" rx="5" />
+                  <line class="roll__floor" x1="1" y1="70" x2="119" y2="70" />
+                  <circle class="roll__truth" cx={cx} cy={cy} r="9" />
+                  {t > 0 && <circle class="roll__pred" cx={cx + drift} cy={cy - drift * 0.4} r="9" />}
+                </svg>
+                <span class="roll__label">{t === 0 ? "Observed start" : `Predicted frame ${t}`}</span>
+                <span class="roll__sub muted">{t === 0 ? "the real state, after the push" : t === 1 ? "built on the observed start" : `built on frame ${t - 1}'s prediction`}</span>
+              </li>
+            );
+          })
+        }
+      </ol>
+      <figcaption id="roll-cap" class="muted">
+        A rollout. Filled: what really happens. Dashed outline: the prediction. Only the start is observed;
+        each later prediction starts from the previous prediction, not from the truth, so a small early
+        miss grows. Drawn by hand to show the
+        idea; real errors are on <a href={href("/truth-vs-curio/")}>Truth vs Curio</a>.
+      </figcaption>
+    </figure>
+
+    <div class="prose hiw-after">
+      <p>
+        Measured over {int(testN)} experiments in new scenes of the training kind, the graph model's
+        average position error is {px(roll1)} one frame ahead, {px(roll10)} ten frames ahead and
+        {px(roll50)} fifty frames ahead, in a box {int(worldW)} pixels wide. A model that simply keeps
+        every object moving in a straight line (a <Term id="baseline">baseline</Term> with no physics) is
+        off by {px(cv50)} at fifty frames.
+      </p>
+      <p>
+        Collisions are where mass and bounciness matter most. This version of the model is not told those
+        properties and does not try to work them out, so it has to predict a collision as if every object
+        were average. The next section adds that missing piece.
+      </p>
+    </div>
+
+    <!-- 5 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="infer">
+      <p class="hiw-num">5</p>
+      <h2 id="infer">How does it work out what it cannot see?</h2>
+      <p>
+        Suppose you watch an object get a push of known strength. If it shoots off fast, it is light; if
+        it barely moves, it is heavy. The push changes its speed by the strength of the push divided by
+        its mass, so its launch speed gives its mass away. Collisions and bounces carry weaker clues too.
+      </p>
+      <p>
+        Curio has a second network for this, the <Term id="context-encoder">context encoder</Term>. It
+        reads every experiment run so far on the current scene and writes a short list of numbers for
+        each object, called its <Term id="latent">latent</Term>: a summary of what the evidence says about
+        that object. The world model takes these numbers as an extra input when it predicts, and a small
+        extra part, the <Term id="impulse-head">impulse-response head</Term>, reads a mass estimate out of
+        them.
+      </p>
+      <p>
+        Why a separate head? Every experiment is recorded from just after the push, so by the first frame
+        the pushed object is already moving and its speed is simply observed. Predicting the next frame
+        from there hardly needs the mass (only around collisions), and the first version of this model,
+        trained only to predict next frames, learned almost nothing about mass. The head forces the
+        issue.
+      </p>
+      <p>
+        It works like this. For each object the head outputs a mass. From that mass the model computes the
+        change in speed the push should cause (the push divided by the mass) and compares it with the
+        change that was recorded: the object's speed just after the push, minus how it was moving in an
+        experiment where it was not pushed (every experiment on a scene starts from the same state). Training adjusts the networks until the two match, which pushes the
+        head's mass towards the true one. So no true mass is used to train any of this; the true masses
+        are used afterwards, only to check the estimates.
+      </p>
+    </section>
+
+    <figure class="hiw-fig phases" aria-labelledby="phase-cap">
+      <div class="phase">
+        <p class="phase__when">Before: once</p>
+        <h3 class="phase__title">Training</h3>
+        <p>
+          The world model watches {int(trainN)} recorded random pushes, one per scene. The context encoder
+          and head then train on scenes with several recorded pushes each, so they learn to combine evidence
+          from several experiments on one scene. All of them adjust their internal numbers until their
+          predictions match.
+        </p>
+        <p class="phase__tag">The networks' numbers change</p>
+      </div>
+      <svg class="phase__arrow" viewBox="0 0 40 40" aria-hidden="true"><path d="M6 20 H32 M24 12 L32 20 L24 28" /></svg>
+      <div class="phase phase--use">
+        <p class="phase__when">Then: on every new scene</p>
+        <h3 class="phase__title">Experimenting</h3>
+        <p>
+          After each push, the context encoder re-reads all the experiments so far and the mass estimates
+          change. Nothing is retrained: it is a calculation, like re-reading your notes.
+        </p>
+        <p class="phase__tag">Only the estimates change</p>
+      </div>
+      <figcaption id="phase-cap" class="muted">
+        Two separate phases. Curio does not train itself by experimenting; the experiments only update its
+        estimates for the scene in front of it.
+      </figcaption>
+    </figure>
+
+    <div class="prose hiw-after">
+      <p>
+        On {int(ihScenes)} new scenes of the training kind, after {int(ihMax.budget)} experiments, Curio's
+        typical miss (the median <Term id="relative-error">relative error</Term>) is {pct(ihPushed, 1)} of the true
+        mass for objects that were pushed at least once, and {pct(ihNever, 0)} for objects that were never
+        pushed. An object nobody pushed has shown little or nothing of its mass, so the estimate stays close
+        to the <Term id="prior">prior</Term>: the middling default every object starts from (it can differ a
+        little with an object's shape and size, which the model can see). Try the same task yourself on
+        <a href={href("/guess/")}>Guess the hidden mass</a>.
+      </p>
+      <p>
+        Only mass is read out. Friction and elasticity may leave traces in the latent numbers, but Curio
+        makes no estimate of them.
+      </p>
+    </div>
+
+    <!-- 6 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="experiment">
+      <p class="hiw-num">6</p>
+      <h2 id="experiment">What does it mean to run an experiment?</h2>
+      <p>
+        For Curio, an <Term id="experiment">experiment</Term> is one push: pick an object, a direction and a
+        strength, apply it at the start, and let the simulator record what happens for 100 frames. Then the
+        scene is put back exactly as it was, so the next experiment starts from the same place and only the
+        push differs.
+      </p>
+      <p>
+        A push is the only way to make a hidden property show itself. A still scene says nothing about
+        mass; a scene in motion does. In the <a href={href("/playground/")}>Playground</a> every push you
+        make is an experiment of exactly this kind, run by the same simulator.
+      </p>
+    </section>
+
+    <!-- 7 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="choose">
+      <p class="hiw-num">7</p>
+      <h2 id="choose">How does it decide which experiment to run?</h2>
+      <p>
+        Suppose a scene has three objects and you have already pushed one of them twice. A third push on
+        the same object will tell you little. A push on an object you have never touched will tell you a
+        lot. A good experimenter picks the push that should teach them the most. The question Curio tests
+        is whether a learned model can make that choice better than chance.
+      </p>
+      <p>Each scene is explored in rounds, up to a fixed number of experiments (the <Term id="budget">budget</Term>):</p>
+    </section>
+
+    <figure class="hiw-fig" aria-labelledby="loop-cap">
+      <ol class="loop">
+        <li class="loop__step">
+          <span class="loop__n">1</span>
+          <span class="loop__title">Propose</span>
+          <span>{int(nCandidates)} random <Term id="candidates">candidate pushes</Term>, the same list for every strategy</span>
+          <span class="loop__tag">random</span>
+        </li>
+        <li class="loop__step">
+          <span class="loop__n">2</span>
+          <span class="loop__title">Choose</span>
+          <span>A <Term id="strategy">strategy</Term> picks one, possibly by imagining each outcome with the model</span>
+          <span class="loop__tag">the part being compared</span>
+        </li>
+        <li class="loop__step">
+          <span class="loop__n">3</span>
+          <span class="loop__title">Run</span>
+          <span>The simulator runs the chosen push for real and records the motion</span>
+          <span class="loop__tag">true physics</span>
+        </li>
+        <li class="loop__step">
+          <span class="loop__n">4</span>
+          <span class="loop__title">Update</span>
+          <span>The model re-reads every experiment so far and updates each object's mass estimate</span>
+          <span class="loop__tag">learned, not retrained</span>
+        </li>
+      </ol>
+      <p class="loop__repeat"><span aria-hidden="true" class="loop__back"></span>Repeat until the budget is used up</p>
+      <figcaption id="loop-cap" class="muted">
+        One round of the experiment loop. The strategies differ only in step 2: they all get the same
+        candidates and the same model.
+      </figcaption>
+    </figure>
+
+    <div class="prose hiw-after">
+      <p>
+        Two of the strategies below need a sense of how unsure the model is. For that Curio uses an
+        <Term id="ensemble">ensemble</Term>: {int(nMembers)} copies of the same model design, each trained
+        separately from its own random starting point. Curio's mass estimate is their average. Where they
+        disagree, that is taken as a sign of doubt.
+      </p>
+      <p>The strategies compared:</p>
+      <dl class="hiw-dl">
+        <dt><Term id="random-strategy">Random</Term></dt>
+        <dd>Picks any candidate at random. This is the control: the claim is that choosing beats it.</dd>
+        <dt><Term id="heuristic">{LABEL.heuristic}</Term></dt>
+        <dd>
+          A hand-written rule with no model: push the object tested least so far, aimed at its nearest
+          neighbour or a nearby surface. In effect it pushes each object once before repeating any. If a
+          learned strategy cannot beat this, it has not learned anything a person could not write down.
+        </dd>
+        <dt><Term id="ensemble-disagreement">Ensemble disagreement</Term></dt>
+        <dd>Pushes the object whose mass the model is least sure about, judged by how much the ensemble's copies disagree.</dd>
+        <dt><Term id="information-gain">Information gain</Term></dt>
+        <dd>
+          For a fixed subset of the candidates (scoring all of them would be slow), imagines each outcome,
+          re-reads the evidence as if it had happened, and estimates how much the doubt about the masses
+          would shrink. It runs the push expected to teach it the most.
+        </dd>
+      </dl>
+      <p>
+        The last two are what this site calls <Term id="learned-curiosity">learned curiosity</Term>:
+        choosing pushes from the learned model's own doubt, rather than from a fixed rule. The project asks
+        whether that beats random choice, and whether it beats the simple rule.
+      </p>
+      <aside class="note caveat">
+        <p><strong>The catch, and the first result that went wrong.</strong></p>
+        <p>
+          On an object nobody has pushed, every copy falls back on the same default mass, so they agree.
+          Agreement looked like certainty, but it was shared ignorance. The first versions of the two
+          scores, which read <Term id="disagreement">disagreement</Term> as the only measure of doubt,
+          kept pushing objects they had already pushed and ignored the rest. They did worse than random.
+        </p>
+        <p>
+          The corrected scores treat a never-pushed object as fully uncertain, using how spread out masses
+          are in the training data. That fixed the problem, but it means the agent is handed a piece of
+          knowledge (the range masses come from) instead of working it out. The
+          <a href={href("/log/05-why-disagreement-ignored-unpushed-objects/")}>research log</a> tells the
+          story, and <a href={href("/experiment/")}>Watch Curio experiment</a> shows it round by round.
+        </p>
+      </aside>
+    </div>
+
+    <!-- 8 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="found">
+      <p class="hiw-num">8</p>
+      <h2 id="found">What did we find?</h2>
+      <p>
+        <strong>The claim is under test, not established.</strong> The comparison ran on {int(nScenes)} new
+        scenes, {int(nSeeds)} times each with different candidate pushes, with every strategy given the same
+        scenes and candidates. The chart shows the average (mean) <Term id="relative-error">relative mass
+        error</Term> after each number of experiments. Lower is better. It is an average over all objects,
+        so it is a different measure from the typical (median) miss in section 5. The faint line is the
+        first, flawed version of information gain, described in the box above; it is not a fifth strategy.
+        Ensemble disagreement is left off to keep the chart readable; its curve is on Results.
+      </p>
+    </section>
+
+    <div class="hiw-chart">
+      <LineChart
+        id="hiw-mass"
+        title="Mass error after each experiment, scenes of the training kind"
+        desc="Average relative mass error against the number of experiments run, for random choice, the simple rule, information gain and the original spread-only information gain, with 95% confidence bands."
+        series={chartSeries}
+        xLabel="Experiments run on the scene"
+        yLabel="Mass error (fraction of true mass)"
+        yPercent
+        yMin={0}
+        valueDigits={1}
+        mutedLabel="Original version:"
+      >
+        Shaded bands are 95% <a href={href("/glossary/#confidence-interval")}>confidence intervals</a>. At 0
+        experiments every strategy has the same prior guess. Full curves for every strategy are on
+        <a href={href("/results/#active-learned")}>Results</a>.
+      </LineChart>
+    </div>
+
+    <div class="prose hiw-after">
+      <ul class="hiw-findings">
+        <li>
+          <strong>Choosing beats random.</strong> Before any push the average mass error is {pct(prior)}.
+          After {EARLY} pushes it is {pct(early("random").mean)} with random choice and {pct(early("info_gain").mean)}
+          with information gain. Compared scene by scene, the difference is well outside what chance would
+          give.
+        </li>
+        <li>
+          <strong>But mostly by doing what the simple rule does.</strong> The rule reaches
+          {pct(early("heuristic").mean)} after {EARLY} pushes too. After {int(budget)} pushes the errors are
+          {pct(final("random").mean, 1)} (random), {pct(final("heuristic").mean, 1)} (simple rule) and
+          {pct(final("info_gain").mean, 1)} (information gain): a small lead over the rule. And what makes
+          the learned scores spread their pushes over every object is the knowledge handed to them about
+          the range of masses, not anything they learned.
+        </li>
+        <li>
+          <strong>The original scores lose to random.</strong> They end at {pct(final("info_gain_naive").mean)},
+          against {pct(final("random").mean, 1)} for random, because they leave some objects unpushed.
+        </li>
+        <li>
+          <strong>On unusual scenes</strong> (higher friction, bouncier objects, more objects, heavier
+          objects; see <Term id="ood">out of distribution</Term>) choosing beats random early on, within the
+          first few pushes, on every one. Against the simple rule at the end, information gain keeps a small
+          lead on higher friction and more objects and ties it on bouncier objects; ensemble disagreement
+          loses to the rule on bouncier objects; on heavier objects both learned scores lose to the rule,
+          and by {int(budget)} pushes they end slightly worse than random.
+        </li>
+        <li>
+          <strong>Heavier objects defeat everything.</strong> Training masses ran from {formatNumber(trainMassLo, { digits: 1 })}
+          to {formatNumber(trainMassHi, { digits: 1 })}; in this test they run from {formatNumber(oodMassLo, { digits: 1 })} to
+          {formatNumber(oodMassHi, { digits: 1 })}. After {int(budget)} pushes random choice, the simple rule
+          and both corrected scores are still {pct(heavyLo)} to {pct(heavyHi)} off, and the original scores are
+          further off still. The model does not <Term id="extrapolate">extrapolate</Term> beyond the masses it
+          trained on.
+        </li>
+      </ul>
+      <p>
+        So: choosing experiments beats random choice when mass is the hidden property. That
+        <Term id="learned-curiosity">learned curiosity</Term> beats a simple rule is not shown. <a href={href("/results/")}>Results</a> has every
+        number with its settings, and the <a href={href("/log/")}>research log</a> tells how each result came
+        about.
+      </p>
+    </div>
+
+    <!-- 9 ------------------------------------------------------------------------------------- -->
+    <section class="prose hiw-sec" aria-labelledby="limits">
+      <p class="hiw-num">9</p>
+      <h2 id="limits">What this is not</h2>
+      <ul>
+        <li>
+          <strong>Not the real world.</strong> Everything is simulated, in 2D, with a handful of circles and
+          boxes. Nothing here has been tried with cameras, robots or real objects.
+        </li>
+        <li>
+          <strong>Not from pictures.</strong> Curio is given positions and speeds as numbers. Seeing objects
+          in images is a separate, hard problem it does not attempt.
+        </li>
+        <li>
+          <strong>Small and simple experiments.</strong> One push per experiment, the scene reset each time,
+          and at most {int(budget)} experiments per scene. Only mass is estimated.
+        </li>
+        <li>
+          <strong>Small scale.</strong> Each model was trained once. The experiment comparison ran on
+          {int(nScenes)} scenes {int(nSeeds)} times per setting; the planned, larger comparison has not been
+          run. In every scene tested, pushing each object once is still a good plan, so these tests do not
+          reach the situations where learned curiosity would have to beat it.
+        </li>
+        <li>
+          <strong>Not a new idea in itself.</strong> Choosing experiments to identify a system's unknown
+          properties is established in robotics and control, where it is called active
+          <Term id="system-identification">system identification</Term> or optimal experiment design.
+          Curio is meant as a small, clean, reproducible comparison of ways to choose experiments when the
+          model doing the inferring is learned.
+        </li>
+      </ul>
+      <details class="hiw-refs">
+        <summary>Related work</summary>
+        <ul>
+          <li>Battaglia et al., <em>Interaction Networks for Learning about Objects, Relations and Physics</em>, 2016.</li>
+          <li>Sanchez-Gonzalez et al., <em>Learning to Simulate Complex Physics with Graph Networks</em>, 2020.</li>
+          <li>Kipf, van der Pol, Welling, <em>Contrastive Learning of Structured World Models</em>, 2020.</li>
+          <li>Bakhtin et al., <em>PHYRE: A New Benchmark for Physical Reasoning</em>, 2019.</li>
+          <li>Pathak et al., <em>Curiosity-driven Exploration by Self-supervised Prediction</em>, 2017.</li>
+          <li>Pathak, Gandhi, Gupta, <em>Self-Supervised Exploration via Disagreement</em>, 2019.</li>
+          <li>Sekar et al., <em>Planning to Explore via Self-Supervised World Models</em>, 2020.</li>
+          <li>
+            Lakshminarayanan, Pritzel, Blundell, <em>Simple and Scalable Predictive Uncertainty Estimation using
+            Deep Ensembles</em>, 2017.
+          </li>
+        </ul>
+      </details>
+    </section>
+
+    <!-- 10 ------------------------------------------------------------------------------------ -->
+    <section class="prose hiw-sec" aria-labelledby="milestones">
+      <p class="hiw-num">10</p>
+      <h2 id="milestones">How the work was staged</h2>
+      <p>
+        The project is built in six <Term id="milestone">milestones</Term>, each with a stated condition
+        for being done; Milestone 4 also had a <Term id="gate">gate</Term> that had to pass before going on.
+        Some pages are labelled with the milestone they come from.
+      </p>
+      <div class="hiw-table-wrap">
+        <table class="hiw-ms">
+          <caption class="visually-hidden">The six milestones and their status</caption>
+          <thead>
+            <tr>
+              <th scope="col">Milestone</th>
+              <th scope="col">Status</th>
+              <th scope="col">See it</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              MILESTONES.map((m) => (
+                <tr>
+                  <th scope="row">
+                    <span class="num">{m.n}.</span> {m.name}
+                  </th>
+                  <td>{m.status}</td>
+                  <td>{m.page ? <a href={href(m.page.href)}>{m.page.label}</a> : "Not yet"}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+      <p>
+        Unfamiliar words on any page link to the <a href={href("/glossary/")}>glossary</a>. The next page,
+        What if, shows the starting point of the whole project: why a push is needed at all.
+      </p>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .hiw-toc ol {
+    margin: 0;
+    padding-left: 1.5rem;
+    columns: 2 18rem;
+    column-gap: var(--space-6);
+  }
+
+  .hiw-toc li {
+    break-inside: avoid;
+    margin-bottom: var(--space-1);
+  }
+
+  .hiw-sec {
+    margin-top: var(--space-8);
+  }
+
+  .hiw-sec > h2 {
+    margin-top: var(--space-1);
+  }
+
+  .hiw-num {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    font-size: 0.9rem;
+    color: var(--muted);
+  }
+
+  .hiw-after {
+    margin-top: var(--space-5);
+  }
+
+  .hiw-split {
+    display: grid;
+    gap: var(--space-6);
+    align-items: start;
+  }
+
+  @media (min-width: 60rem) {
+    .hiw-split {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+  }
+
+  .hiw-player {
+    min-width: 0;
+  }
+
+  /* --- Figures shared ---------------------------------------------------------------------- */
+  .hiw-fig {
+    margin: var(--space-5) 0 0;
+    max-width: 56rem;
+  }
+
+  .hiw-fig figcaption {
+    margin-top: var(--space-3);
+    font-size: 0.92rem;
+    max-width: var(--measure);
+  }
+
+  /* --- Seen vs hidden ---------------------------------------------------------------------- */
+  .hiw-sees {
+    display: grid;
+    gap: var(--space-4);
+  }
+
+  @media (min-width: 44rem) {
+    .hiw-sees {
+      grid-template-columns: 1fr 1fr;
+    }
+
+    .hiw-sees figcaption {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .sees-card {
+    padding: var(--space-4) var(--space-5);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 4px solid var(--obj-1);
+    border-radius: var(--radius);
+  }
+
+  .sees-card--hidden {
+    border-top-color: var(--caveat-rule);
+    background: var(--surface-2);
+  }
+
+  .sees-card__head {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+
+  .sees-card ul {
+    margin: var(--space-3) 0 var(--space-2);
+    padding-left: 1.25rem;
+  }
+
+  .sees-card li + li {
+    margin-top: var(--space-1);
+  }
+
+  .sees-card p {
+    font-size: 0.92rem;
+  }
+
+  .sees-icon {
+    flex: none;
+  }
+
+  .ico-line {
+    fill: none;
+    stroke: var(--text);
+    stroke-width: 2.5;
+    stroke-linejoin: round;
+  }
+
+  .ico-fill {
+    fill: var(--text);
+  }
+
+  /* --- Rollout strip ----------------------------------------------------------------------- */
+  .roll {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  @media (min-width: 44rem) {
+    .roll {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+
+  .roll__step {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .roll__svg {
+    width: 100%;
+    height: auto;
+  }
+
+  .roll__frame {
+    fill: var(--viewer-bg);
+    stroke: var(--border-strong);
+    stroke-width: 1.5;
+  }
+
+  .roll__floor {
+    stroke: #57534e;
+    stroke-width: 2;
+  }
+
+  .roll__truth {
+    fill: var(--obj-0);
+  }
+
+  .roll__pred {
+    fill: none;
+    stroke: #1c1917;
+    stroke-width: 2;
+    stroke-dasharray: 4 3;
+  }
+
+  .roll__label {
+    font-weight: 600;
+    font-size: 0.95rem;
+  }
+
+  .roll__sub {
+    font-size: 0.85rem;
+  }
+
+  /* --- Training vs experimenting ----------------------------------------------------------- */
+  .phases {
+    display: grid;
+    gap: var(--space-3);
+    align-items: stretch;
+  }
+
+  @media (min-width: 44rem) {
+    .phases {
+      grid-template-columns: minmax(0, 1fr) 2.5rem minmax(0, 1fr);
+    }
+
+    .phases figcaption {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .phase {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: var(--space-4) var(--space-5);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-top: 4px solid var(--obj-5);
+    border-radius: var(--radius);
+  }
+
+  .phase--use {
+    border-top-color: var(--obj-2);
+  }
+
+  .phase__when {
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .phase__title {
+    font-size: 1.1rem;
+  }
+
+  .phase__tag {
+    margin-top: auto;
+    font-weight: 600;
+    font-size: 0.92rem;
+  }
+
+  .phase__arrow {
+    width: 2.5rem;
+    height: 2.5rem;
+    align-self: center;
+    justify-self: center;
+    fill: none;
+    stroke: var(--muted);
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  @media (max-width: 43.99rem) {
+    .phase__arrow {
+      transform: rotate(90deg);
+    }
+  }
+
+  /* --- Experiment loop --------------------------------------------------------------------- */
+  .loop {
+    display: grid;
+    gap: var(--space-3);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: none;
+  }
+
+  @media (min-width: 52rem) {
+    .loop {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+
+  .loop__step {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-3) var(--space-4);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 0.95rem;
+  }
+
+  .loop__n {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--muted);
+  }
+
+  .loop__title {
+    font-weight: 650;
+    font-size: 1.05rem;
+  }
+
+  .loop__tag {
+    margin-top: auto;
+    padding-top: var(--space-2);
+    font-size: 0.8rem;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .loop__step:nth-child(2) {
+    border-color: var(--obj-0);
+    border-width: 2px;
+  }
+
+  .loop__repeat {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-3);
+    padding: var(--space-2) var(--space-4);
+    border: 1px dashed var(--border-strong);
+    border-radius: var(--radius);
+    font-weight: 600;
+    font-size: 0.95rem;
+  }
+
+  .loop__back {
+    width: 1.1rem;
+    height: 1.1rem;
+    flex: none;
+    border: 2.5px solid var(--muted);
+    border-right-color: transparent;
+    border-radius: 50%;
+  }
+
+  .hiw-dl dt {
+    font-weight: 650;
+    margin-top: var(--space-3);
+  }
+
+  .hiw-dl dd {
+    margin: var(--space-1) 0 0;
+  }
+
+  .hiw-chart {
+    margin-top: var(--space-5);
+    max-width: 48rem;
+  }
+
+  .hiw-findings li + li {
+    margin-top: var(--space-3);
+  }
+
+  .hiw-refs summary {
+    cursor: pointer;
+    font-weight: 600;
+  }
+
+  .hiw-refs ul {
+    margin-top: var(--space-2);
+  }
+
+  .hiw-table-wrap {
+    overflow-x: auto;
+  }
+
+  .hiw-ms th[scope="row"] {
+    font-weight: 600;
+  }
+
+  .hiw-ms td,
+  .hiw-ms th {
+    vertical-align: top;
+  }
+</style>

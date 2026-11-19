@@ -11,7 +11,10 @@ import LineChart from "../components/charts/LineChart.astro";
 import Provenance from "../components/charts/Provenance.astro";
 import type { ChartSeries } from "../components/charts/scale";
 import { formatNumber, lookup, type NumberFormat } from "../lib/results";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
 import { href } from "../lib/site";
+import { STRATEGY_NAME } from "../lib/strategies";
 
 // --- Typed access to results.json (every accessor throws on a missing key) ------------------
 
@@ -80,15 +83,16 @@ function countWord(n: number, one: string, many: string): string {
 
 const SPLIT_LABEL: Record<string, string> = {
   test_id: "In distribution",
-  test_ood_mass: "Heavier objects (OOD mass)",
-  test_ood_friction: "Higher friction (OOD friction)",
-  test_ood_elasticity: "Bouncier objects (OOD elasticity)",
-  test_ood_objects: "More objects (OOD objects)",
+  test_ood_mass: "Heavier objects",
+  test_ood_friction: "Higher friction",
+  test_ood_elasticity: "Bouncier objects",
+  test_ood_objects: "More objects",
+  multi_val: "Validation scenes",
   multi_test_id: "In distribution",
-  multi_test_ood_mass: "Heavier objects (OOD mass)",
-  multi_test_ood_friction: "Higher friction (OOD friction)",
-  multi_test_ood_elasticity: "Bouncier objects (OOD elasticity)",
-  multi_test_ood_objects: "More objects (OOD objects)",
+  multi_test_ood_mass: "Heavier objects",
+  multi_test_ood_friction: "Higher friction",
+  multi_test_ood_elasticity: "Bouncier objects",
+  multi_test_ood_objects: "More objects",
 };
 const splitLabel = (s: string) => SPLIT_LABEL[s] ?? s;
 
@@ -304,15 +308,7 @@ const probeSplit = str(`${PROV}.m4.probe_split`);
  * cannot be recognised from its summary.json (see src/data/README.md), so it is listed here. */
 const PRE_FIX_SOURCES = new Set(["results/active_learned/run1/summary.json"]);
 
-const STRATEGY_LABEL: Record<string, string> = {
-  random: "Random",
-  heuristic: "Heuristic",
-  expected_info: "Expected information",
-  disagreement: "Ensemble disagreement",
-  info_gain: "Information gain",
-  disagreement_naive: "Disagreement (spread only)",
-  info_gain_naive: "Information gain (spread only)",
-};
+const STRATEGY_LABEL: Record<string, string> = { ...STRATEGY_NAME };
 const STRATEGY_DESC: Record<string, string> = {
   random: "picks one of the candidate pushes uniformly at random. This is the control.",
   heuristic: "a hand-written rule with no model: push the least-tested object towards its nearest neighbour or a surface.",
@@ -852,11 +848,91 @@ const learnedT90 = topCov(calLast, "t_predictive");
     <header class="prose results-intro">
       <p class="eyebrow">Results</p>
       <h1>What the evaluation runs show so far</h1>
+      <WhyHere />
       <p class="lead">
         Every number on this page is read from the evaluation output at build time. Each section says
         what was measured, how to read it, what limits the result, and which file it came from.
       </p>
+      <p>
+        New to the project? "In plain words" and "Status of the claim" below are enough. The sections
+        after them are the detailed record, written for readers who want to check each number.
+      </p>
     </header>
+
+    {
+      corrected.length > 0 && (
+        <section class="plain results-plain" aria-labelledby="plain-title">
+          <h2 id="plain-title" class="plain__title">In plain words</h2>
+          <ul>
+            <li>
+              <strong>Curio can work out mass, but only for objects it has pushed</strong>, and only for masses
+              like the ones it was trained on. An object nobody pushed keeps a default guess.
+            </li>
+            <li>
+              <strong>Choosing which object to push beats pushing at random</strong>: the mass estimates get
+              good in fewer experiments. This holds on the ordinary scenes and, early on (within the first
+              few pushes), on all four kinds of unusual scene.
+            </li>
+            <li>
+              <strong>But the learned ways of choosing mostly copy a simple rule</strong>, "push each object
+              once", which does almost as well with no model at all. What makes them push every object is
+              the range of masses they were told in advance (a <Term id="prior">prior</Term>), not anything
+              they learned. Their lead over the rule is small where it exists: on the unusual scenes,
+              information gain keeps a small lead for higher friction and more objects and ties the rule for
+              bouncier objects, disagreement loses to the rule for bouncier objects, and on heavier objects
+              both lose to it.
+            </li>
+            <li>
+              <strong>The first version did worse than random</strong>, because it read agreement between the
+              ensemble's copies as certainty, and they agree most on objects nobody has pushed.
+            </li>
+            <li>
+              <strong>On objects heavier than any seen in training, nothing works well</strong>: the model
+              does not <Term id="extrapolate">extrapolate</Term>, so every strategy stays far from the true
+              masses.
+            </li>
+          </ul>
+          <p class="muted">
+            Plain-language walk-through: <a href={href("/how-it-works/")}>How Curio works</a>. The details,
+            with every number and caveat, follow.
+          </p>
+        </section>
+      )
+    }
+
+    <details class="results-key">
+      <summary>How to read this page</summary>
+      <dl>
+        <dt><Term id="budget">Budget</Term></dt>
+        <dd>The number of experiments run on a scene so far. Charts put it on the horizontal axis.</dd>
+        <dt>Mass error</dt>
+        <dd>|estimate − truth| / truth, averaged over objects: 0.1 means 10% off. Lower is better.</dd>
+        <dt>Held-out error</dt>
+        <dd>
+          How far the model's predicted positions are from the truth on extra pushes of the same scene that
+          no strategy chose (<Term id="held-out">held out</Term>). This is how the "predicts better" half of
+          the question is measured here: predicting new pushes in a scene already explored, not predicting new
+          scenes. Lower is better.
+        </dd>
+        <dt><Term id="paired">Paired</Term></dt>
+        <dd>
+          Every strategy ran on the same scenes with the same candidate pushes, so differences are taken scene by
+          scene. A unit is one scene run with one seed.
+        </dd>
+        <dt>Better or worse</dt>
+        <dd>
+          A difference counts only when its 95% <Term id="confidence-interval">confidence interval</Term> does
+          not include zero; shaded bands on charts are those intervals.
+        </dd>
+        <dt>Other terms</dt>
+        <dd>
+          Dotted underlines link to the <a href={href("/glossary/")}>glossary</a>: for example
+          <Term id="rollout">rollout</Term>, <Term id="latent">latent</Term>, <Term id="linear-probe">linear probe</Term>,
+          <Term id="r2">R²</Term>, <Term id="ablation">ablation</Term>, <Term id="ensemble">ensemble</Term> and
+          <Term id="calibration">calibration</Term>.
+        </dd>
+      </dl>
+    </details>
 
     <section class="claim" aria-labelledby="claim-title">
       <h2 id="claim-title" class="claim__title">Status of the claim</h2>
@@ -984,14 +1060,16 @@ const learnedT90 = topCov(calLast, "t_predictive");
       <div class="prose">
         <p class="eyebrow">Milestones 1 to 3</p>
         <h2 id="baselines-title">Prediction baselines</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> Can the learned world model predict motion better than simple alternatives?</p>
         <p>
           Each model is given the true state at a frame and predicts the next frames on its own. The table
           reports the mean position error {longH} frames into such a rollout, averaged over rollouts started at
           frames {joinWords(rolloutStarts.map((v) => formatNumber(v, { digits: 0 })))}. Lower is better. Constant
           velocity ignores physics entirely and is the floor; the oracle re-simulates with the true engine and
-          true properties, so its error only reflects float32 storage rounding and confirms that the data and
-          the engine agree. Each out-of-distribution (OOD) split moves exactly one property outside the training
-          range.
+          true properties, so its error only reflects rounding in how the data is stored
+          (<Term id="float32">float32</Term>) and confirms that the data and the engine agree. Each
+          <Term id="ood">out-of-distribution</Term> (OOD) test set moves exactly one property outside the
+          training range.
         </p>
       </div>
 
@@ -1096,15 +1174,24 @@ const learnedT90 = topCov(calLast, "t_predictive");
       <div class="prose">
         <p class="eyebrow">Milestone 4</p>
         <h2 id="m4-title">Inferring hidden mass from past experiments</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> Can a model work out an object's mass from earlier experiments on the same scene, without ever being shown a true mass?</p>
         <p>
-          A context encoder reads the first B experiments run on a scene (stored experiments with random pushes)
-          and produces a latent vector z for each object, which conditions the graph dynamics model. Two
-          questions are asked of z. First, does it encode the hidden properties? A linear probe is fitted from z
-          to each true property on the <code>{probeSplit}</code> scenes and scored on test scenes; R² of 1 is
-          perfect and 0 is no better than predicting the average. Second, does conditioning on z improve
-          prediction? It is compared with a no-z ablation that has the same architecture, data and training
-          steps. The gate set for this milestone is a held-out mass R² of at least{" "}
-          <Metric key="m4.gate.mass_r2_target" digits={2} /> and a lower rollout error than the ablation.
+          In short: a second network reads the experiments already run on a scene and writes a few numbers
+          per object; the question is whether those numbers contain the mass, and whether they make
+          predictions better.
+        </p>
+        <p>
+          In detail: a <Term id="context-encoder">context encoder</Term> reads the first B experiments run on a
+          scene (stored experiments with random pushes) and produces a <Term id="latent">latent</Term> z for each
+          object, which the graph dynamics model takes as an extra input. Two questions are asked of z. First,
+          does it encode the hidden properties? A <Term id="linear-probe">linear probe</Term> is fitted from z
+          to each true property on the {splitLabel(probeSplit).toLowerCase()} and scored on test scenes; R² of 1
+          is perfect and 0 is no better than predicting the average. Second, does using z improve prediction?
+          It is compared with an <Term id="ablation">ablation</Term>: the same model with z switched off,
+          trained on the same data for as long. The <Term id="gate">gate</Term> set for this milestone, before
+          the work started, asked for a held-out mass R² clearly above zero, aiming for{" "}
+          <Metric key="m4.gate.mass_r2_target" digits={2} />, and a lower rollout error than the ablation. The
+          "Passes gate" column below uses{" "}<Metric key="m4.gate.mass_r2_target" digits={2} /> as the pass mark.
         </p>
         <p>
           The first model trained this way {firstGatePassed ? "passed the mass gate only at some budgets" : "did not pass"}:
@@ -1129,7 +1216,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           refLines={[{ kind: "h", y: gateTarget, label: "mass gate" }]}
           bandLabel="scene-bootstrap 95% CI"
         >
-          Probes are fitted on <code>{probeSplit}</code> and scored on <code>{m4Main}</code>.
+          Probes are fitted on the {splitLabel(probeSplit).toLowerCase()} and scored on the test scenes ({splitLabel(m4Main).toLowerCase()}).
           {frictionMax !== null && frictionMax < 0.1 && " Friction stays near zero at every budget: the latent does not encode it in a linearly readable way."}
           Shaded bands are 95% confidence intervals.
         </LineChart>
@@ -1231,7 +1318,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
       <div class="prose">
         <p>
           The encoder and the impulse-response head were trained on masses from {oodRangeText(`${OOD}.train_mass_range`)}.
-          On <code>{oodSplit}</code> every mass lies between {oodRangeText(`${OOD}.ood_mass_range`)}. There the mass
+          On the test scenes with heavier objects every mass lies between {oodRangeText(`${OOD}.ood_mass_range`)}. There the mass
           probe fails badly: with {countWord(oodRows[oodMaxIdx]?.budget ?? 0, "experiment", "experiments")} its R² is{" "}
           <Metric key={`${OOD}.by_budget.${oodMaxIdx}.probe_mass_r2`} digits={1} />, far worse than predicting the
           average, and the head's median relative mass error is{" "}
@@ -1244,7 +1331,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
       </div>
       <div class="table-wrap">
         <table class="data">
-          <caption>Mass inference on {oodSplit} compared with {oodRef}</caption>
+          <caption>Mass inference on {splitLabel(oodSplit).toLowerCase()} compared with {splitLabel(oodRef).toLowerCase()}</caption>
           <thead>
             <tr>
               <th scope="col">B</th>
@@ -1302,6 +1389,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
       <div class="prose">
         <p class="eyebrow">Milestone 5</p>
         <h2 id="fitted-title">Choosing experiments with the fitted engine</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> If the model already knows the laws of physics and only the properties are unknown, does choosing experiments help?</p>
         <p>
           On each fresh scene, a strategy chooses one push per round from {fitted.nCandidates !== null ? countWord(fitted.nCandidates, "candidate", "candidates") : "a set of candidates"},
           up to a budget of {countWord(fitted.budget, "experiment", "experiments")}. After each experiment the model
@@ -1432,6 +1520,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
       <div class="prose">
         <p class="eyebrow">Milestone 5</p>
         <h2 id="learned-title">Choosing experiments with the learned ensemble</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> The main question: with Curio's learned model, does choosing experiments beat random choice, and does it beat a simple rule?</p>
         {
           learned.preFix && (
             <div class="note caveat">
@@ -1458,7 +1547,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
           the model-based strategies steer by. Held-out rollouts start from the model's own prediction of the
           frame right after the push, so a wrong mass costs error from the first frame. The learned model has no
           explicit friction or elasticity estimate, so only mass is scored. This run covers{" "}
-          {sameUnitsText(learned)} of the <code>{str("active_learned.preset")}</code> preset, every strategy on the
+          {sameUnitsText(learned)} of the training kind (preset <code>{str("active_learned.preset")}</code>), every strategy on the
           same units.
         </p>
       </div>
@@ -1864,7 +1953,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
             )
           }
           <li>
-            {sameUnitsText(learned)}, all from the <code>{str("active_learned.preset")}</code> preset. The planned
+            {sameUnitsText(learned)}, all of the training kind (preset <code>{str("active_learned.preset")}</code>). The planned
             comparison uses more seeds and many more scenes. The out-of-distribution runs are in the{" "}
             <a href="#active-ood">next section</a>.
           </li>
@@ -1910,6 +1999,7 @@ const learnedT90 = topCov(calLast, "t_predictive");
       <div class="prose">
         <p class="eyebrow">Milestone 5</p>
         <h2 id="ood-title">Out of distribution</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> Does the answer change on scenes unlike the ones the model was trained on?</p>
         <p>
           The same loop, the same {learned.members ? countWord(learned.members.length, "ensemble member", "ensemble members") : "ensemble members"}
           and the same strategies as above, on scenes from {countWord(oodRuns.length, "preset", "presets")} that each move one
@@ -2110,6 +2200,41 @@ const learnedT90 = topCov(calLast, "t_predictive");
 </Base>
 
 <style>
+  .results-plain {
+    margin-top: var(--space-6);
+  }
+
+  .results-key {
+    max-width: var(--measure);
+    margin-top: var(--space-5);
+    padding: var(--space-3) var(--space-5);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .results-key summary {
+    cursor: pointer;
+    font-weight: 650;
+  }
+
+  .results-key dl {
+    margin: var(--space-3) 0 0;
+  }
+
+  .results-key dt {
+    font-weight: 650;
+    margin-top: var(--space-2);
+  }
+
+  .results-key dd {
+    margin: 0;
+  }
+
+  .results-asks {
+    color: var(--muted);
+  }
+
   .results-intro > * + * {
     margin-top: var(--space-3);
   }

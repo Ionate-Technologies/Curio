@@ -14,7 +14,7 @@ The comparison then ran these strategies on the same scenes from the training di
 
 ## Independent members did not rescue the original scores
 
-If the original scores had failed because the members shared a warm start, independent members should have fixed them. They did not: both spread-only scores are still clearly worse than random, at almost every budget.
+If the original scores had failed because the members shared a [warm start](/glossary/#warm-start), independent members should have fixed them. They did not: both spread-only scores are still clearly worse than random, at almost every budget.
 
 The run also records the evidence for the explanation in the previous post. On the random strategy's runs, it splits objects into those pushed at least once and those never pushed, and compares the members' spread of log mass with the actual error. On pushed objects, spread and error become close in size. On never-pushed objects, the spread stays near zero while the error stays large. Every member, however it was trained, predicts the same population-average mass for an object it has no evidence about. The members agree, and they are all wrong in the same way. A score that reads agreement as certainty will keep pushing objects that were already pushed.
 
@@ -22,7 +22,7 @@ So the problem was never the shared warm start. It is that disagreement between 
 
 ## The corrected scores beat random
 
-The corrected scores give a never-pushed object the prior uncertainty of its log mass, taken from the scene generator's training mass range. With that change, both beat random on mass error and on held-out rollout error over most of the budget range, with paired confidence intervals that exclude zero. Information gain ends with the lowest mass error of all the strategies and is still ahead of random at the largest budget.
+The corrected scores give a never-pushed object the prior uncertainty of its log mass, taken from the scene generator's training mass range. With that change, both beat random on mass error and on held-out rollout error over most of the budget range, with [paired](/glossary/#paired) [confidence intervals](/glossary/#confidence-interval) that exclude zero. Information gain ends with the lowest mass error of all the strategies and is still ahead of random at the largest budget.
 
 ## What this does not show
 

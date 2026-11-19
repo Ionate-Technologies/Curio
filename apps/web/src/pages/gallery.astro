@@ -8,20 +8,22 @@ import Base from "../layouts/Base.astro";
 import ReplayPlayer from "../components/ReplayPlayer.astro";
 import { parseReplayIndex, type ReplayIndexEntry } from "../lib/replay";
 import { readPublicJson } from "../lib/publicData";
+import Term from "../components/Term.astro";
+import WhyHere from "../components/WhyHere.astro";
 import { href } from "../lib/site";
 
 const index = parseReplayIndex(readPublicJson("replays/index.json"));
 const entries = index.replays;
 
 const PRESET_LABEL: Record<string, string> = {
-  train: "Training",
+  train: "Training kind",
   ood_mass: "Heavier",
   ood_friction: "Higher friction",
   ood_elasticity: "Bouncier",
   ood_objects: "More objects",
 };
 const PRESET_TEXT: Record<string, string> = {
-  train: "Training distribution (this exact scene was not in the training or validation data).",
+  train: "The training kind of scene. This exact scene was not among those used to train or tune the models.",
   ood_mass: "Out of distribution: objects heavier than any in training.",
   ood_friction: "Out of distribution: friction higher than any in training.",
   ood_elasticity: "Out of distribution: objects bouncier than any in training.",
@@ -50,9 +52,18 @@ function facts(e: ReplayIndexEntry): string {
   <div class="container gal">
     <header class="prose">
       <h1>Gallery</h1>
+      <WhyHere />
       <p class="lead">
         Every recorded scene on this site. Each is one experiment: one object gets one push, and the
         simulator records what follows. The red arrow on the first frame is the push.
+      </p>
+      <p>
+        Each card's tag names its family (<Term id="preset">preset</Term>). Training scenes are the
+        ordinary kind the models learned from (none shown here was itself used in training); the others
+        each change one thing on purpose, heavier, higher friction, bouncier or more objects, to test
+        whether a model copes with scenes <Term id="ood">out of distribution</Term>. Look at how a heavy
+        or bouncy object behaves after a hit, and at objects that are never touched. The
+        scene <Term id="seed">seed</Term> picks the scene; each card links to the model's predictions for it.
       </p>
       <p class="muted">
         Scenes were chosen by a fixed rule (enough contacts and at least one collision between
@@ -92,7 +103,7 @@ function facts(e: ReplayIndexEntry): string {
             />
             <div class="gal__text">
               <p class="gal__title">
-                <span class="gal__tag" data-tag={e.preset}>{label(e.preset)}</span> seed {e.seed}
+                <span class="gal__tag" data-tag={e.preset}>{label(e.preset)}</span> scene, seed {e.seed}
               </p>
               <p class="gal__facts">
                 {facts(e)}
@@ -139,7 +150,7 @@ function facts(e: ReplayIndexEntry): string {
         void start(item.target as HTMLLIElement);
       }
     },
-    { rootMargin: "150px 0px" },
+    { rootMargin: "100% 0px" },
   );
   for (const card of cards) observer.observe(card);
 
