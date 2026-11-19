@@ -1,0 +1,58 @@
+name: Deploy site
+
+# Builds the static site and publishes it to S3 behind CloudFront on every push to main that
+# touches it. Authentication is an IAM role assumed through GitHub's OIDC token, so the repository
+# holds no AWS keys; the role may only write this bucket and invalidate this distribution.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/web/**"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Build
+        run: pnpm build
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-south-1
+      - name: Upload hashed assets (cached for a year)
+        run: >
+          aws s3 sync dist/_astro "s3://${{ secrets.SITE_BUCKET }}/_astro"
+          --cache-control "public,max-age=31536000,immutable"
+      - name: Upload pages and data (cached briefly)
+        # --delete runs here, after the new assets are up, so a page never points at a missing file.
+        run: >
+          aws s3 sync dist "s3://${{ secrets.SITE_BUCKET }}" --delete
+          --exclude "_astro/*" --cache-control "public,max-age=300"
+      - name: Invalidate CloudFront
+        run: >
+          aws cloudfront create-invalidation
+          --distribution-id "${{ secrets.SITE_DISTRIBUTION_ID }}" --paths "/*"
