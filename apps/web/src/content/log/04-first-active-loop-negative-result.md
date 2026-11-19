@@ -34,4 +34,4 @@ The calibration check explains part of it. If the ensemble's spread were an hone
 - The run used one seed and a few dozen scenes. The planned comparison has several seeds and many more scenes.
 - The ensemble's members shared one warm start, and most of them were trained for about half as many steps as the first. Members that start from the same point and train briefly will tend to agree, which would make the ensemble over-confident. That was the suspected cause when this result was written down, and it was untested.
 
-The [Results page](/results/#active-learned) has the curves, the paired differences from random, and the calibration numbers. The next post is about what turned out to be a more basic problem with the two model-based scores.
+When this post was written, the [Results page](/results/#active-learned) showed this run's curves, paired differences and calibration numbers; it now shows the rerun described [two posts later](/log/06-rerun-with-independent-members/), and this run's output stays in `results/active_learned/run1`. The next post is about what turned out to be a more basic problem with the two model-based scores.

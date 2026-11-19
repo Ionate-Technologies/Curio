@@ -9,16 +9,20 @@ scenes better, than one that experiments at random?** Everything is 2D, state-ba
 and small enough to run on a laptop CPU. Curio is an open research project by
 [Ionate Technologies](https://ionatetechnologies.com).
 
-**Status:** Milestones 1-4 are implemented and Milestone 5 has a first, small-scale result.
+**Status:** Milestones 1-4 are implemented and Milestone 5 has a partial result.
 The playground, datasets (single- and multi-experiment) and baselines (constant velocity,
 oracle, fitted engine, MLP) are in; the graph dynamics model beats the MLP on every split,
 including the more-objects split; the context encoder plus impulse-response head passes the
 Milestone 4 gate at a budget of 10 experiments (see "Milestone 4 gate"). For Milestone 5, the
-active loop, the strategies and a 5-member learned ensemble exist, but the first comparison
-(65 scenes, one seed, members sharing a warm start) is a negative result: ensemble disagreement
-and information gain both do worse than random, and only the hand-written heuristic beats it
-(see "Milestone 5: first active-loop result"). The full 5 seeds x 500 scenes comparison has not
-been run. The website (`apps/web`) is built but not deployed; the Milestone 6 write-up is not started.
+first comparison with the learned ensemble (65 scenes, one seed, members sharing a warm start)
+was a negative result, traced to how ensemble disagreement was read on never-pushed objects.
+With corrected scores and independently trained members (200 scenes x 3 seeds, train preset),
+disagreement and information gain beat random on mass error and held-out rollout error over
+most budgets, but they largely reproduce the hand-written "push each object once" heuristic,
+and the original scores are still worse than random (see "Milestone 5: active-loop results").
+So choosing experiments beats random choice here; learned curiosity beating a simple rule is not
+shown. The full 5 seeds x 500 scenes comparison and the OOD presets have not been run. The
+website (`apps/web`) is built but not deployed; the Milestone 6 write-up is not started.
 
 ## Quickstart
 
@@ -233,7 +237,7 @@ also reports the launch-velocity error, the head's mass estimate against the tru
 only) split by whether the object was pushed in the context, and the rollout error when starting
 from the predicted post-impulse frame 0; `--compare` puts an earlier run's numbers alongside.
 
-## Milestone 5: first active-loop result
+## Milestone 5: active-loop results
 
 The loop (`curio/active/loop.py`) talks to an inference engine (`curio/active/engines.py`) that
 never sees hidden labels or the simulator; Pymunk runs only the chosen experiment. Two engines
@@ -250,7 +254,11 @@ uv run python scripts/run_active_learned.py --help
 ```
 
 Every table is written to `summary.txt` / `summary.json` in the run directory; no numbers are
-typed here. What the first learned-ensemble run showed, and why it should not be read as final:
+typed here.
+
+### First learned-ensemble run (`results/active_learned/run1`)
+
+What the first learned-ensemble run showed, recorded as it came out:
 
 - Disagreement and information gain were both worse than random on mass error and held-out
   rollout error, and information gain was the worst. The heuristic beat random at small budgets.
@@ -259,6 +267,69 @@ typed here. What the first learned-ensemble run showed, and why it should not be
   same objects while others are never pushed. Members shared one warm start and four of the five
   were trained for about half the steps, which is the suspected cause and is untested.
 - Scale: 65 scenes, one seed, budget 10. The planned comparison is 5 seeds x 500 scenes.
+
+### Diagnosis and corrected scores
+
+The over-confidence was not the main problem. Each member is a point estimate: for an object it
+has never seen pushed, it falls back on the population-average mass, and so does every other
+member. Their spread of log-mass is therefore near zero exactly where the error is largest. The
+original scores read that agreement as certainty: disagreement steered towards objects that had
+already been pushed, and information gain scored the first push of an object as negative
+information. The corrected `disagreement` and `info_gain` (`curio/active/learned_strategies.py`)
+give a never-pushed object the prior variance of log-mass under the generator's training mass
+range and use the member spread only for pushed objects. The original scores are kept as
+`disagreement_naive` and `info_gain_naive`. The run's summary ends with a log-mass diagnostic
+(member spread vs actual error, pushed vs never-pushed objects, on the random runs) that shows
+the effect directly.
+
+### Rerun with independently trained members (`results/active_learned/run3_ind`)
+
+Each member repeats the whole lineage (graph dynamics, then context encoder, then
+impulse-response head) from scratch with its own seed and equal step budgets, with no shared
+checkpoint (`scripts/train_ensemble_member.py`). The comparison then runs all six strategies on
+the same units. Both steps were run on a 56-vCPU cloud VM: training the five members in parallel
+took about 30 minutes there, and the comparison about 25 minutes.
+
+```bash
+# Five independent members (seeds 11-15); run them in parallel if the machine has the cores
+for s in 11 12 13 14 15; do
+  uv run python scripts/train_ensemble_member.py --seed $s --out runs/ens_ind/s$s --threads 5
+done
+
+# The comparison (writes summary.txt, summary.json, rows.json)
+uv run python scripts/run_active_learned.py \
+  --members runs/ens_ind/s11/ctx_imp/last.pt,runs/ens_ind/s12/ctx_imp/last.pt,runs/ens_ind/s13/ctx_imp/last.pt,runs/ens_ind/s14/ctx_imp/last.pt,runs/ens_ind/s15/ctx_imp/last.pt \
+  --scenes 200 --budget 10 --seeds 0,1,2 \
+  --strategies random,heuristic,disagreement,info_gain,disagreement_naive,info_gain_naive \
+  --workers 54 --out results/active_learned/run3_ind
+
+# Site data from this run (also the exporter's default for --active-learned)
+uv run python scripts/export_site_data.py --only results --active-learned results/active_learned/run3_ind
+```
+
+What it shows, and its limits:
+
+- The spread-only scores are still clearly worse than random, so independent training did not
+  fix them; the log-mass diagnostic shows near-zero member spread with large error on
+  never-pushed objects for these members too.
+- The corrected `disagreement` and `info_gain` beat random on mass error and held-out rollout
+  error over most budgets (paired 95% intervals excluding zero); `info_gain` ends with the lowest
+  mass error and is still ahead of random at budget 10.
+- They mostly reproduce the hand-written heuristic "push each object once": their curves track
+  it closely, because the prior term decides which object they push, and `info_gain`'s margin
+  over the heuristic is small. The site data adds a paired comparison against the heuristic,
+  computed from `rows.json` by the exporter.
+- The prior variance is knowledge of the training mass range handed to the agent.
+- By budget 10 the strategies other than the spread-only ones end close together on the 50-step
+  held-out error.
+- One preset (train), 200 scenes x 3 seeds, not the planned 5 seeds x 500 scenes; no OOD presets.
+- The ensemble is still over-confident: compare the t-interval coverage with its nominal level,
+  and the Gaussian coverage with the "perfectly calibrated K=5" reference, in `summary.txt`.
+- So this is evidence that choosing experiments beats random choice when mass is the hidden
+  quantity, not yet evidence that learned curiosity beats a simple rule.
+
+The fitted-engine result (`results/active/run2`) stands as it was: the heuristic beats random,
+and expected information roughly ties random.
 
 ## Repository map
 

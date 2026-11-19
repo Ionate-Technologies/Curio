@@ -1,7 +1,7 @@
 ---
 title: "Why ensemble disagreement ignored the objects that most needed a push"
 date: 2026-11-19
-summary: "On an object nobody has pushed, every ensemble member predicts the same average mass, so their disagreement is close to zero exactly where the uncertainty is largest. Both model-based strategies were steering away from the right experiments. The scores have been corrected, the originals kept as baselines, and a rerun with independently trained members is in progress."
+summary: "On an object nobody has pushed, every ensemble member predicts the same average mass, so their disagreement is close to zero exactly where the uncertainty is largest. Both model-based strategies were steering away from the right experiments. The scores have been corrected and the originals kept as baselines. The rerun with independently trained members is described in the next post."
 ---
 
 The previous post blamed the negative result mainly on an over-confident ensemble. Looking at which objects the strategies actually pushed pointed at something more basic. They kept pushing objects that had already been pushed, while other objects in the same scene were never touched.
@@ -26,8 +26,8 @@ Both scores now treat a never-pushed object as having the full prior uncertainty
 
 The original scores are kept, renamed as the "spread only" versions, so the negative result stays reproducible and every new run can be compared against them.
 
-## What is running now
+## The rerun
 
-Two things change in the rerun. The model-based strategies use the corrected scores, with the original versions alongside as baselines. And the ensemble members are trained independently from scratch, each with its own seed, instead of sharing a warm start, to test whether the over-confidence came from that shared start.
+Two things changed in the rerun. The model-based strategies use the corrected scores, with the original versions alongside as baselines. And the ensemble members are trained independently from scratch, each with its own seed, instead of sharing a warm start, to test whether the over-confidence came from that shared start.
 
-Until that run finishes, the [Results page](/results/#active-learned) shows the first run, with the model-based rows labelled as the spread-only versions. The corrected strategies have not yet been shown to beat random. They are designed so that they should, and the rerun is the test.
+When this post was written, the rerun had not finished and the corrected strategies had not been shown to beat random. The [next post](/log/06-rerun-with-independent-members/) reports what it found, and the [Results page](/results/#active-learned) now shows that run.

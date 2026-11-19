@@ -37,11 +37,16 @@ export interface ChartPoint {
   hi?: number | null;
 }
 
-/** A line series; `style` picks colour, dash and marker (index into DASHES/MARKERS). */
+/**
+ * A line series; `style` picks colour, dash and marker (index into DASHES/MARKERS). A `muted`
+ * series (a baseline kept for reference) is drawn thinner and fainter, under the others, without
+ * an interval band, and listed after them in the legend.
+ */
 export interface ChartSeries {
   label: string;
   points: readonly ChartPoint[];
   style: number;
+  muted?: boolean;
 }
 
 /** A reference line: horizontal at y, or the diagonal y = x. */

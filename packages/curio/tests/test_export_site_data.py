@@ -140,6 +140,40 @@ def test_active_section_is_generic(export: ModuleType, tmp_path: Path) -> None:
     assert back["curves"]["info_gain_naive"]["mass_rel"][1]["diff"] is None
 
 
+def test_active_section_pairs_against_heuristic_from_rows(
+    export: ModuleType, tmp_path: Path
+) -> None:
+    strategies = ["random", "heuristic", "info_gain"]
+    cell = {"mean": 0.0, "ci": 0.0, "n": 2}
+    summary = {s: {"mass_rel": {"0": dict(cell), "1": dict(cell)}} for s in strategies}
+    diag = [{"round": 0, "std_pushed": float("nan"), "n_pushed": 0.0}]
+    doc = {
+        "meta": {"args": {"scenes": 2, "seeds": "0", "budget": 1}, "n_units": 2},
+        "summary": summary,
+        "logmass_diagnostic_random": diag,
+    }
+    (tmp_path / "summary.json").write_text(json.dumps(doc))
+    values = {"random": (5.0, 5.0), "heuristic": (2.0, 4.0), "info_gain": (1.0, 2.0)}
+    rows = [
+        {"seed": 0, "scene": u, "strategy": s, "round": b, "mass_rel": v[u] + b}
+        for s, v in values.items()
+        for u in (0, 1)
+        for b in (0, 1)
+    ]
+    (tmp_path / "rows.json").write_text(json.dumps(rows))
+    sec = export.active_section(tmp_path, "learned_ensemble")
+    paired = sec["paired_against"]
+    assert paired["source"].endswith("rows.json") and set(paired) == {"source", "heuristic"}
+    cells = paired["heuristic"]["info_gain"]["mass_rel"]
+    # per-unit differences (1 - 2, 2 - 4) = (-1, -2): mean -1.5, 1.96 * std / sqrt(2) = 0.98
+    assert [c["budget"] for c in cells] == [0, 1]
+    assert cells[1]["diff"] == pytest.approx(-1.5) and cells[1]["n"] == 2
+    assert cells[1]["diff_ci"] == pytest.approx(1.96 * math.sqrt(0.5) / math.sqrt(2))
+    assert "heuristic" not in paired["heuristic"]
+    out = export.clean(sec)
+    assert out["logmass_diagnostic_random"][0]["std_pushed"] is None
+
+
 def test_write_json_refuses_nan(export: ModuleType, tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         export.write_json(tmp_path / "x.json", {"a": float("nan")})

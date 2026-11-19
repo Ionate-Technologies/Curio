@@ -339,6 +339,8 @@ const STYLE: Record<string, number> = {
 
 interface MetricMeta {
   label: string;
+  /** Short name for running text ("mass error"). */
+  short?: string;
   axis: string;
   digits: number;
   percent?: boolean;
@@ -347,12 +349,13 @@ interface MetricMeta {
   lowerBetter: boolean | null;
 }
 const METRIC: Record<string, MetricMeta> = {
-  mass_rel: { label: "Relative mass error", axis: "Mean relative mass error", digits: 1, percent: true, lowerBetter: true },
+  mass_rel: { label: "Relative mass error", short: "mass error", axis: "Mean relative mass error", digits: 1, percent: true, lowerBetter: true },
   mass_ae: { label: "Absolute mass error", axis: "Mean absolute mass error", digits: 3, lowerBetter: true },
   friction_ae: { label: "Friction error", axis: "Mean absolute friction error", digits: 3, lowerBetter: true },
   elasticity_ae: { label: "Elasticity error", axis: "Mean absolute elasticity error", digits: 3, lowerBetter: true },
   "heldout@10": {
     label: "Held-out rollout error, 10 frames in",
+    short: "10-frame held-out error",
     axis: "Mean position error (px)",
     digits: 2,
     unit: "px",
@@ -360,6 +363,7 @@ const METRIC: Record<string, MetricMeta> = {
   },
   "heldout@50": {
     label: "Held-out rollout error, 50 frames in",
+    short: "50-frame held-out error",
     axis: "Mean position error (px)",
     digits: 2,
     unit: "px",
@@ -422,6 +426,9 @@ function buildActive(sec: string) {
     return v ?? extra++;
   };
   const styles = new Map(strategies.map((s) => [s, style(s)]));
+  /** The original spread-only scores: kept as baselines, drawn muted. */
+  const isNaive = (s: string) =>
+    s.endsWith("_naive") || (preFix && (s === "disagreement" || s === "info_gain"));
 
   const cells = (s: string, m: string): Cell[] | null => {
     if (!has(`${sec}.curves`, s) || !has(`${sec}.curves.${s}`, m)) return null;
@@ -451,6 +458,7 @@ function buildActive(sec: string) {
       series.push({
         label: label(s),
         style: styles.get(s) ?? 0,
+        muted: isNaive(s),
         points: cs.map((c) => ({
           x: c.budget,
           y: c.mean,
@@ -488,6 +496,14 @@ function buildActive(sec: string) {
   const settings = record(`${sec}.settings`);
   const setting = (k: string) =>
     Object.prototype.hasOwnProperty.call(settings, k) ? num(`${sec}.settings.${k}`) : null;
+  /** Budgets (> 0) where the paired difference from random is clearly below / above zero. */
+  const budgetsVsRandom = (s: string, m: string, kind: "better" | "worse"): number[] =>
+    (cells(s, m) ?? [])
+      .filter((c) => c.budget > 0 && c.diff !== null && c.diffCi !== null)
+      .filter((c) => (kind === "better" ? (c.diff ?? 0) + (c.diffCi ?? 0) < 0 : (c.diff ?? 0) - (c.diffCi ?? 0) > 0))
+      .map((c) => c.budget);
+  const finalCell = (s: string, m: string): Cell | null =>
+    (cells(s, m) ?? []).reduce<Cell | null>((a, c) => (a === null || c.budget > a.budget ? c : a), null);
   return {
     sec,
     source,
@@ -497,12 +513,17 @@ function buildActive(sec: string) {
     ref,
     label,
     desc,
+    isNaive,
+    cells,
+    budgetsVsRandom,
+    finalCell,
     charts,
     verdicts,
     budget,
-    nScenes: reqNum(`${sec}.n_scenes`),
-    seeds: numList(`${sec}.seeds`),
-    nUnits: reqNum(`${sec}.n_units`),
+    // Scene and seed counts as the provenance block records them.
+    nScenes: reqNum(`${PROV}.${sec}.n_scenes`),
+    seeds: numList(`${PROV}.${sec}.seeds`),
+    nUnits: reqNum(`${PROV}.${sec}.n_units`),
     nCandidates: setting("n_candidates"),
     nHeldout: setting("n_heldout"),
     members: isNull(`${sec}.members`) ? null : strList(`${sec}.members`),
@@ -549,24 +570,172 @@ const calData = calRounds.map((r, k) => {
   };
 });
 const calLast = calData.reduce<(typeof calData)[number] | null>((a, c) => (a === null || c.round > a.round ? c : a), null);
-const calHeadline =
-  calLast?.coverage
-    .filter((c) => c.method === "gaussian")
-    .reduce<(typeof calData)[number]["coverage"][number] | null>((a, c) => (a === null || c.level > a.level ? c : a), null) ??
+const calFirst = calData.reduce<(typeof calData)[number] | null>((a, c) => (a === null || c.round < a.round ? c : a), null);
+type CovCell = (typeof calData)[number]["coverage"][number];
+/** The highest-level interval of one method in one round (the 90% interval in current reports). */
+const topCov = (d: (typeof calData)[number] | null, method: string): CovCell | null =>
+  d?.coverage.filter((c) => c.method === method).reduce<CovCell | null>((a, c) => (a === null || c.level > a.level ? c : a), null) ??
   null;
+const calT = topCov(calLast, "t_predictive");
+const calG = topCov(calLast, "gaussian");
+const calTFirst = topCov(calFirst, "t_predictive");
+const calGFirst = topCov(calFirst, "gaussian");
+/** The 50% t interval after the last round, to say whether the lower level is close to nominal. */
+const calT50 = calLast?.coverage.find((c) => c.method === "t_predictive" && c.level === 0.5) ?? null;
+const pct = (v: number | null, digits = 0) => fmt(v, { percent: true, digits, unit: "%" });
 const hasReference = calData.some((d) => d.coverage.some((c) => c.reference !== null));
 const calSeries: ChartSeries[] = calData.map((d) => ({
   label: `After ${countWord(d.round, "experiment", "experiments")}`,
   style: d.style,
   points: d.reliability,
 }));
+const calOverconfident =
+  (calT !== null && calT.coverage !== null && calT.coverage < calT.level) ||
+  (calG !== null && calG.coverage !== null && calG.reference !== null && calG.coverage < calG.reference);
 
-// Headline numbers for the status box.
-const learnedHeadMetric = learned.metrics.includes("mass_rel") ? "mass_rel" : learned.metrics[0];
-const learnedHeadVerdicts = learned.verdicts.filter((v) => v.metric === learnedHeadMetric);
+// --- Learned ensemble: groups of strategies and the numbers the prose cites --------------------
+
+/** Runs whose members were each trained from scratch with their own seed (no shared warm start).
+ * Like PRE_FIX_SOURCES, this is a property of how the members were made, not of summary.json. */
+const INDEPENDENT_MEMBER_SOURCES = new Set(["results/active_learned/run3_ind/summary.json"]);
+const independentMembers = INDEPENDENT_MEMBER_SOURCES.has(learned.source);
+
+/** "at budgets 2 to 9", "at budgets 2 to 4 and 7", "at budget 3", "at no budget". */
+function atBudgets(bs: readonly number[]): string {
+  if (bs.length === 0) return "at no budget";
+  const runs: [number, number][] = [];
+  for (const b of [...bs].sort((x, y) => x - y)) {
+    const last = runs[runs.length - 1];
+    if (last && b === last[1] + 1) last[1] = b;
+    else runs.push([b, b]);
+  }
+  const words = runs.map(([a, b]) => (a === b ? `${a}` : `${a} to ${b}`));
+  return `${bs.length === 1 ? "at budget" : "at budgets"} ${joinWords(words)}`;
+}
+
+const L = learned;
+const corrected = L.preFix ? [] : L.strategies.filter((s) => s === "disagreement" || s === "info_gain");
+const naive = L.strategies.filter((s) => L.isNaive(s));
+const hasHeuristic = L.strategies.includes("heuristic");
+const learnedPrimary = PRIMARY.filter((m) => L.metrics.includes(m));
+const metricPhrase = (m: string) => metricMeta(m).short ?? metricMeta(m).label.toLowerCase();
+/** "mass error at budgets 2 to 10 and 10-frame and 50-frame held-out error at budgets 2 to 9":
+ * the primary metrics on which a strategy beats random, grouped by identical budget ranges. */
+function betterSummary(a: typeof L, s: string): string {
+  const groups = new Map<string, string[]>();
+  for (const m of PRIMARY.filter((x) => a.metrics.includes(x))) {
+    const at = atBudgets(a.budgetsVsRandom(s, m, "better"));
+    groups.set(at, [...(groups.get(at) ?? []), metricPhrase(m)]);
+  }
+  const phrase = (ms: string[]) =>
+    ms.length > 1 && ms.every((m) => m.endsWith(" held-out error"))
+      ? `${joinWords(ms.map((m) => m.replace(" held-out error", "")))} held-out error`
+      : joinWords(ms);
+  return joinWords([...groups].map(([at, ms]) => `${phrase(ms)} ${at}`));
+}
+/** "better at budgets 3 to 8 and never worse" / "... and worse at budget 2". */
+const betterWorse = (better: readonly number[], worse: readonly number[]) =>
+  `better ${atBudgets(better)} and ${worse.length === 0 ? "never worse" : `worse ${atBudgets(worse)}`}`;
+
+/** Strategy with the lowest mean of a metric at the final budget. */
+function lowestAtFinal(a: typeof L, m: string): { strategy: string; cell: Cell } | null {
+  let best: { strategy: string; cell: Cell } | null = null;
+  for (const s of a.strategies) {
+    const c = a.finalCell(s, m);
+    if (c && c.mean !== null && (best === null || c.mean < (best.cell.mean ?? Infinity))) best = { strategy: s, cell: c };
+  }
+  return best;
+}
+const lowestMass = L.metrics.includes("mass_rel") ? lowestAtFinal(L, "mass_rel") : null;
+
+/** Range of the final-budget means of the non-naive strategies, relative to random's mean. */
+function finalSpread(a: typeof L, m: string): number | null {
+  const means = a.strategies
+    .filter((s) => !a.isNaive(s))
+    .map((s) => a.finalCell(s, m)?.mean ?? null)
+    .filter((v): v is number => v !== null);
+  const r = a.ref ? a.finalCell(a.ref, m)?.mean ?? null : null;
+  if (means.length < 2 || r === null || r === 0) return null;
+  return (Math.max(...means) - Math.min(...means)) / r;
+}
+const longHeld = L.metrics.includes("heldout@50") ? "heldout@50" : null;
+const longHeldSpread = longHeld ? finalSpread(L, longHeld) : null;
+const verdictOf = (s: string, m: string) => L.verdicts.find((v) => v.strategy === s && v.metric === m) ?? null;
+
+// Paired comparison with the hand-written heuristic (computed by the exporter from rows.json).
+const PH = "active_learned.paired_against";
+const hasPH = has("active_learned", "paired_against") && has(PH, "heuristic");
+const phCells = (s: string, m: string): Cell[] => {
+  if (!hasPH || !has(`${PH}.heuristic`, s) || !has(`${PH}.heuristic.${s}`, m)) return [];
+  const k = `${PH}.heuristic.${s}.${m}`;
+  return list(k).map((_, i) => ({
+    budget: reqNum(`${k}.${i}.budget`),
+    mean: null,
+    ci: null,
+    n: num(`${k}.${i}.n`),
+    diff: num(`${k}.${i}.diff`),
+    diffCi: num(`${k}.${i}.diff_ci`),
+  }));
+};
+const phRows = (hasPH ? L.strategies.filter((s) => s !== "heuristic" && s !== L.ref && has(`${PH}.heuristic`, s)) : []).flatMap(
+  (s) =>
+    learnedPrimary.map((m) => {
+      const cs = phCells(s, m).filter((c) => c.budget > 0 && c.diff !== null && c.diffCi !== null);
+      const final = cs.reduce<Cell | null>((a, c) => (a === null || c.budget > a.budget ? c : a), null);
+      return {
+        strategy: s,
+        metric: m,
+        better: cs.filter((c) => (c.diff ?? 0) + (c.diffCi ?? 0) < 0).map((c) => c.budget),
+        worse: cs.filter((c) => (c.diff ?? 0) - (c.diffCi ?? 0) > 0).map((c) => c.budget),
+        total: cs.length,
+        final,
+      };
+    }),
+);
+const phOf = (s: string, m: string) => phRows.find((r) => r.strategy === s && r.metric === m) ?? null;
+const igVsHeurMass = phOf("info_gain", "mass_rel");
+const heurFinalMass = hasHeuristic && L.metrics.includes("mass_rel") ? L.finalCell("heuristic", "mass_rel") : null;
+
+// Log-mass diagnostic on the random runs: pushed versus never-pushed objects.
+const DG = "active_learned.logmass_diagnostic_random";
+const hasDiag = has("active_learned", "logmass_diagnostic_random") && !isNull(DG);
+const diagRows = hasDiag
+  ? list(DG).map((_, i) => ({
+      round: reqNum(`${DG}.${i}.round`),
+      stdP: num(`${DG}.${i}.std_pushed`),
+      errP: num(`${DG}.${i}.err_pushed`),
+      stdU: num(`${DG}.${i}.std_unpushed`),
+      errU: num(`${DG}.${i}.err_unpushed`),
+      nP: num(`${DG}.${i}.n_pushed`),
+      nU: num(`${DG}.${i}.n_unpushed`),
+    }))
+  : [];
+const diagSeries: ChartSeries[] = [
+  { label: "Error, never-pushed objects", style: 1, points: diagRows.map((r) => ({ x: r.round, y: r.errU })) },
+  { label: "Member spread, never-pushed objects", style: 2, points: diagRows.map((r) => ({ x: r.round, y: r.stdU })) },
+  { label: "Error, pushed objects", style: 3, points: diagRows.map((r) => ({ x: r.round, y: r.errP })) },
+  { label: "Member spread, pushed objects", style: 4, points: diagRows.map((r) => ({ x: r.round, y: r.stdP })) },
+];
+/** Largest budget at which both groups still have objects. */
+const diagLast = diagRows
+  .filter((r) => (r.nP ?? 0) > 0 && (r.nU ?? 0) > 0 && r.stdP && r.stdU && r.errP !== null && r.errU !== null)
+  .reduce<(typeof diagRows)[number] | null>((a, r) => (a === null || r.round > a.round ? r : a), null);
+const ratio = (err: number | null, std: number | null) => (err !== null && std ? err / std : null);
+const diagRatioU = diagLast ? ratio(diagLast.errU, diagLast.stdU) : null;
+const diagRatioP = diagLast ? ratio(diagLast.errP, diagLast.stdP) : null;
+
+// Fitted engine, for the status box.
+const fittedMass = fitted.metrics.includes("mass_rel") ? "mass_rel" : fitted.metrics[0] ?? "";
+const fittedVerdicts = fitted.verdicts.filter((v) => v.metric === fittedMass);
 
 const scaleText = (a: ReturnType<typeof buildActive>) =>
   `${countWord(a.nScenes, "scene", "scenes")} per seed, ${countWord(a.seeds.length, "seed", "seeds")}`;
+const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
+  `${countWord(a.nScenes, "scene", "scenes")} for each of ${countWord(a.seeds.length, "seed", "seeds")}, ${countWord(
+    a.nUnits,
+    "paired unit",
+    "paired units",
+  )}`;
 ---
 
 <Base
@@ -589,7 +758,10 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
         An agent that chooses its own experiments works out hidden physical properties faster, and predicts
         new scenes better, than one that experiments at random.
       </blockquote>
-      <p class="claim__status"><strong>Under test, not established.</strong></p>
+      <p class="claim__status">
+        <strong>Under test, not established.</strong>
+        {corrected.length > 0 && " Partly supported: choosing experiments beats random choice when mass is the hidden quantity, on the training distribution. It is not yet shown that learned curiosity beats a simple rule."}
+      </p>
       <ul class="claim__list">
         <li>
           The learned model can infer mass from past experiments on the training distribution: with
@@ -598,17 +770,76 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
           <Metric key="m4.gate.mass_r2_target" digits={2} />. It does not extrapolate to heavier objects than it
           was trained on.
         </li>
+        {
+          corrected.length > 0 ? (
+            <>
+              <li>
+                <strong>Supported.</strong> With the learned ensemble ({scaleText(learned)}), the corrected
+                model-based scores beat random:{" "}
+                {`${corrected.map((s) => `${learned.label(s)} has lower ${betterSummary(learned, s)}`).join("; ")}`}{" "}
+                (paired 95% intervals that exclude zero).
+                {lowestMass && (
+                  <>
+                    {" "}At budget {lowestMass.cell.budget}, {learned.label(lowestMass.strategy)} has the lowest mass
+                    error of all strategies ({fmt(lowestMass.cell.mean, metricFmt("mass_rel"))}).
+                  </>
+                )}
+              </li>
+              <li>
+                <strong>Not supported yet: that learned curiosity beats a simple rule.</strong>
+                {hasHeuristic &&
+                  ` The hand-written heuristic, which pushes each object once, also beats random on mass error ${atBudgets(
+                    learned.budgetsVsRandom("heuristic", "mass_rel", "better"),
+                  )}, and the corrected scores' curves track it closely: their prior term mostly makes them do the same thing.`}
+                {igVsHeurMass?.final && heurFinalMass && (
+                  <>
+                    {" "}Information gain's margin over the heuristic is small: at budget {igVsHeurMass.final.budget},
+                    its mass error differs from the heuristic's by{" "}
+                    {fmt(igVsHeurMass.final.diff, { digits: 1, percent: true, signed: true })} ±{" "}
+                    {fmt(igVsHeurMass.final.diffCi, { digits: 1, percent: true, unit: "percentage points" })} (paired),
+                    against a heuristic error of{" "}
+                    {fmt(heurFinalMass.mean, metricFmt("mass_rel"))}.
+                  </>
+                )}{" "}
+                The prior those scores use for never-pushed objects is the training mass range, handed to the agent.
+              </li>
+              {naive.length > 0 && (
+                <li>
+                  <strong>Not supported: the original scores.</strong>{" "}
+                  {`${naive
+                    .map((s) => `${learned.label(s)} is worse than random on mass error ${atBudgets(learned.budgetsVsRandom(s, "mass_rel", "worse"))}`)
+                    .join("; ")}.`}
+                  {independentMembers && " Training the ensemble members independently did not fix them."}
+                </li>
+              )}
+            </>
+          ) : (
+            <li>
+              In the active-learning comparison with the learned ensemble, at the largest budget on mass error:{" "}
+              {`${learned.verdicts
+                .filter((v) => v.metric === "mass_rel")
+                .map((v) => `${learned.label(v.strategy)}: ${VERDICT_TEXT[v.finalVerdict]}`)
+                .join("; ")}.`}
+              {learned.preFix && " The two model-based strategies in this run are the original, spread-only versions, which were later found to be flawed."}
+            </li>
+          )
+        }
         <li>
-          In the active-learning comparison with the learned ensemble, against random at the largest budget on {metricMeta(
-            learnedHeadMetric ?? "",
-          ).label.toLowerCase()}:{" "}
-          {learnedHeadVerdicts.map((v) => `${learned.label(v.strategy)}: ${VERDICT_TEXT[v.finalVerdict]}`).join("; ")}.
-          {learned.preFix && " The two model-based strategies in this run are the original, spread-only versions, which were later found to be flawed."}
+          With the fitted engine ({scaleText(fitted)}), against random on {metricPhrase(fittedMass)}:{" "}
+          {`${fittedVerdicts
+            .map(
+              (v) =>
+                `${fitted.label(v.strategy)} is ${betterWorse(
+                  fitted.budgetsVsRandom(v.strategy, fittedMass, "better"),
+                  fitted.budgetsVsRandom(v.strategy, fittedMass, "worse"),
+                )}`,
+            )
+            .join("; ")}.`}
         </li>
         <li>
-          The active-learning runs are small: {scaleText(learned)} for the learned ensemble and {scaleText(fitted)} for
-          the fitted engine. Each model was trained once. None of this is enough to settle the question either
-          way.
+          Not done: the planned comparison, with more seeds and many more scenes, and any out-of-distribution
+          preset in the active loop. Each model outside the ensemble was trained once. This is not enough to settle the
+          question.
         </li>
       </ul>
     </section>
@@ -1095,21 +1326,23 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
               <p>
                 The run predates a fix to those two strategies. Their scores rely on how much the ensemble members
                 disagree, but on an object that has never been pushed every member predicts the same average mass,
-                so the disagreement there is close to zero exactly where the uncertainty is largest. The original
-                scores therefore steered towards objects that had already been pushed. They are labelled "spread
-                only" here. A rerun with corrected scores and independently trained members is in progress and will
-                replace these numbers.
+                so the disagreement there is close to zero exactly where the uncertainty is largest. They are
+                labelled "spread only" here.
               </p>
             </div>
           )
         }
         <p>
           The same loop as above, but the model is an ensemble of {learned.members ? countWord(learned.members.length, "learned model", "learned models") : "learned models"}
-          (the context model with its impulse-response head). The ensemble's mass estimate is the members' mean,
-          and the spread between members is the uncertainty the model-based strategies steer by. Held-out rollouts
-          start from the model's own prediction of the frame right after the push, so a wrong mass costs error
-          from the first frame. The learned model has no explicit friction or elasticity estimate, so only mass is
-          scored.
+          (the context model with its impulse-response head).
+          {independentMembers &&
+            " Each member was trained independently: it repeats the whole training lineage (graph dynamics, then the context encoder, then the impulse-response head) from scratch with its own seed and the same number of steps per stage, with no shared starting point."}
+          {" "}The ensemble's mass estimate is the members' mean, and the spread between members is the uncertainty
+          the model-based strategies steer by. Held-out rollouts start from the model's own prediction of the
+          frame right after the push, so a wrong mass costs error from the first frame. The learned model has no
+          explicit friction or elasticity estimate, so only mass is scored. This run covers{" "}
+          {sameUnitsText(learned)} of the <code>{str("active_learned.preset")}</code> preset, every strategy on the
+          same units.
         </p>
       </div>
       <dl class="strategies">
@@ -1123,6 +1356,26 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
         }
       </dl>
 
+      {
+        corrected.length > 0 && (
+          <div class="note finding prose">
+            <p>
+              <strong>Finding.</strong>{" "}
+              {naive.length > 0 &&
+                `The original, spread-only scores are still clearly worse than random${independentMembers ? " with independently trained members" : ""}. `}
+              The corrected scores, which give a never-pushed object the prior uncertainty of its mass, beat random on
+              mass error and on held-out rollout error over most of the budget range (details below).
+              {lowestMass && ` ${learned.label(lowestMass.strategy)} ends with the lowest mass error.`}
+            </p>
+            <p>
+              Read this together with the caveats: the corrected scores mostly reproduce the hand-written
+              heuristic "push each object once", so this is evidence that choosing experiments beats random choice
+              when mass is the hidden quantity, not yet evidence that learned curiosity beats a simple rule.
+            </p>
+          </div>
+        )
+      }
+
       <div class="chart-grid">
         {
           learned.charts
@@ -1131,13 +1384,14 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
               <LineChart
                 id={`chart-learned-${c.metric.replace(/[^a-z0-9]/gi, "-")}`}
                 title={`${c.meta.label} (learned ensemble)`}
-                desc={`${c.meta.label} against the number of experiments run, one line per strategy, with 95% confidence bands.`}
+                desc={`${c.meta.label} against the number of experiments run, one line per strategy, with 95% confidence bands for the main strategies. The original spread-only scores are drawn fainter, without bands.`}
                 series={c.series}
                 xLabel="Experiments run (budget)"
                 yLabel={c.meta.axis}
                 yPercent={c.meta.percent === true}
                 yMin={0}
                 valueDigits={c.meta.digits}
+                mutedLabel="Original scores, kept as baselines:"
               />
             ))
         }
@@ -1153,13 +1407,14 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
                   <LineChart
                     id={`chart-learned-${c.metric.replace(/[^a-z0-9]/gi, "-")}`}
                     title={`${c.meta.label} (learned ensemble)`}
-                    desc={`${c.meta.label} against the number of experiments run, one line per strategy, with 95% confidence bands.`}
+                    desc={`${c.meta.label} against the number of experiments run, one line per strategy.`}
                     series={c.series}
                     xLabel="Experiments run (budget)"
                     yLabel={c.meta.axis}
                     yPercent={c.meta.percent === true}
                     yMin={0}
                     valueDigits={c.meta.digits}
+                    mutedLabel="Original scores, kept as baselines:"
                   />
                 ))}
             </div>
@@ -1183,7 +1438,7 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
           <tbody>
             {
               learned.verdicts.map((v) => (
-                <tr>
+                <tr class:list={{ "is-baseline": learned.isNaive(v.strategy) }}>
                   <th scope="row">{learned.label(v.strategy)}</th>
                   <td>{metricMeta(v.metric).label}</td>
                   <td class="num">
@@ -1202,6 +1457,141 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
           </tbody>
         </table>
       </div>
+      <p class="muted small prose">
+        A budget counts as better (or worse) when the whole 95% confidence interval of the paired difference is
+        below (or above) zero.
+        {corrected.map(
+          (s) =>
+            ` ${learned.label(s)}: ${learnedPrimary
+              .map(
+                (m) =>
+                  `on ${metricPhrase(m)}, ${betterWorse(learned.budgetsVsRandom(s, m, "better"), learned.budgetsVsRandom(s, m, "worse"))}`,
+              )
+              .join("; ")}.`,
+        )}
+      </p>
+
+      {
+        phRows.length > 0 && (
+          <>
+            <h3 class="subhead">Against the hand-written heuristic</h3>
+            <div class="prose">
+              <p>
+                The heuristic pushes the least-tested object, so within the first few experiments it pushes every
+                object once. The corrected scores do much the same, because a never-pushed object carries the full
+                prior uncertainty and so always looks like the most informative target. Their curves above track
+                the heuristic's closely. The table pairs each strategy with the heuristic on the same units
+                (computed from the run's per-unit rows), to show how large the remaining difference is.
+              </p>
+            </div>
+            <div class="table-wrap">
+              <table class="data">
+                <caption>Paired comparison with the heuristic (strategy minus heuristic; negative is better)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Strategy</th>
+                    <th scope="col">Metric</th>
+                    <th scope="col">Better than the heuristic</th>
+                    <th scope="col">Worse than the heuristic</th>
+                    <th scope="col">Difference at budget {learned.budget} (95% CI)</th>
+                    <th scope="col">Heuristic at budget {learned.budget}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {phRows.map((r) => (
+                    <tr class:list={{ "is-baseline": learned.isNaive(r.strategy) }}>
+                      <th scope="row">{learned.label(r.strategy)}</th>
+                      <td>{metricMeta(r.metric).label}</td>
+                      <td>{atBudgets(r.better).replace(/^at /, "")}</td>
+                      <td>{atBudgets(r.worse).replace(/^at /, "")}</td>
+                      <td class="num">
+                        {r.final ? `${fmt(r.final.diff, metricFmt(r.metric, true))} ± ${fmt(r.final.diffCi, metricFmt(r.metric))}` : "n/a"}
+                      </td>
+                      <td class="num">{fmt(learned.finalCell("heuristic", r.metric)?.mean ?? null, metricFmt(r.metric))}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )
+      }
+
+      {
+        diagRows.length > 0 && (
+          <>
+            <h3 class="subhead">Why the original scores fail</h3>
+            <div class="prose">
+              <p>
+                The original scores read the members' spread as uncertainty. The check below, on the random
+                strategy's runs, splits objects by whether they have been pushed at least once so far, and compares
+                the members' spread of log mass with the actual error of the ensemble's log mass. On pushed objects
+                the two become close in size after a few experiments. On never-pushed objects the spread stays near zero while the error
+                stays large: every member falls back on the same population-average mass for an object it has no
+                evidence about, so the members agree with each other and are all wrong in the same way. A score
+                built on spread alone reads that agreement as certainty and keeps re-pushing objects that were
+                already pushed.
+                {diagLast && diagRatioU !== null && diagRatioP !== null && (
+                  <>
+                    {" "}At budget {diagLast.round}, the error is {formatNumber(diagRatioU, { digits: 0 })} times the
+                    spread on never-pushed objects and {formatNumber(diagRatioP, { digits: 1 })} times the spread on
+                    pushed ones.
+                  </>
+                )}
+                {corrected.length > 0 &&
+                  " The corrected scores replace the spread of a never-pushed object with the prior variance of log mass under the scene generator's training range."}
+              </p>
+            </div>
+            <div class="chart-grid chart-grid--one">
+              <LineChart
+                id="chart-learned-logmass"
+                title="Log-mass spread and error, pushed and never-pushed objects (random runs)"
+                desc="Mean across-member standard deviation of log mass, and mean absolute error of the ensemble's log mass, for objects pushed at least once so far and for objects never pushed, by number of experiments."
+                series={diagSeries}
+                xLabel="Experiments run (budget)"
+                yLabel="Log mass (natural log units)"
+                yMin={0}
+                valueDigits={3}
+                bands={false}
+              >
+                Error is the mean of |log m_est − log m_true|; spread is the mean across-member standard deviation of
+                log mass. Pushed objects have no value at budget 0, when none has been pushed.
+              </LineChart>
+            </div>
+            <div class="table-wrap">
+              <table class="data">
+                <caption>Log-mass spread and error by group (random runs)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">B</th>
+                    <th scope="col">Pushed objects</th>
+                    <th scope="col">Spread, pushed</th>
+                    <th scope="col">Error, pushed</th>
+                    <th scope="col">Never-pushed objects</th>
+                    <th scope="col">Spread, never pushed</th>
+                    <th scope="col">Error, never pushed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {diagRows.map((r) => (
+                    <tr>
+                      <th scope="row" class="num">
+                        {r.round}
+                      </th>
+                      <td class="num">{fmt(r.nP, { digits: 0 })}</td>
+                      <td class="num">{fmt(r.stdP, { digits: 3 })}</td>
+                      <td class="num">{fmt(r.errP, { digits: 3 })}</td>
+                      <td class="num">{fmt(r.nU, { digits: 0 })}</td>
+                      <td class="num">{fmt(r.stdU, { digits: 3 })}</td>
+                      <td class="num">{fmt(r.errU, { digits: 3 })}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
+        )
+      }
 
       {
         hasCal && calLast && (
@@ -1209,22 +1599,50 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
             <h3 class="subhead">Is the ensemble's uncertainty calibrated?</h3>
             <div class="prose">
               <p>
-                If the members' spread were an honest uncertainty, a 90% interval built from it would contain the
-                true outcome 90% of the time. The check is run on the random strategy's experiments, over{" "}
-                {calLast.nPoints !== null ? countWord(calLast.nPoints, "object-step", "object-steps") : "all object-steps"}{" "}
-                after {countWord(calLast.round, "experiment", "experiments")}.
-                {calHeadline && calHeadline.coverage !== null && (
+                If the members' spread were an honest uncertainty, an interval built from it would contain the true
+                outcome as often as its nominal level says. The check is run on the random strategy's experiments,
+                over {calLast.nPoints !== null ? countWord(calLast.nPoints, "object-step", "object-steps") : "all object-steps"} of
+                held-out rollouts per round. Two intervals are reported. The Student t predictive interval accounts
+                for having only a few members, so it should cover its nominal level. The Gaussian interval (mean ±
+                z × spread) is expected to fall short with this few members; the right target for it is what a
+                perfectly calibrated ensemble of the same size would give.
+                {calT &&
+                  calT.coverage !== null &&
+                  ` After ${countWord(calLast.round, "experiment", "experiments")}, the t intervals at a nominal ${pct(
+                    calT.level,
+                  )} cover ${pct(calT.coverage, 1)} of outcomes${
+                    calTFirst && calTFirst.coverage !== null && calFirst && calFirst.round !== calLast.round
+                      ? ` (${pct(calTFirst.coverage, 1)} before any experiment)`
+                      : ""
+                  }.`}
+                {calG &&
+                  calG.coverage !== null &&
+                  calG.reference !== null &&
+                  ` The Gaussian ${pct(calG.level)} intervals cover ${pct(calG.coverage, 1)}, against ${pct(
+                    calG.reference,
+                    1,
+                  )} for a perfectly calibrated ensemble of this size${
+                    calGFirst && calGFirst.coverage !== null && calFirst && calFirst.round !== calLast.round
+                      ? ` (${pct(calGFirst.coverage, 1)} before any experiment)`
+                      : ""
+                  }.`}
+                {calOverconfident
+                  ? ` The ensemble is still over-confident at the ${pct(calT?.level ?? calG?.level ?? null)} level${
+                      calT && calTFirst && calT.coverage !== null && calTFirst.coverage !== null && calTFirst.coverage < calT.coverage
+                        ? ", though less so after experiments than before"
+                        : ""
+                    }.`
+                  : " At the highest level reported, the ensemble is not over-confident."}
+                {calT50 && calT50.coverage !== null && Math.abs(calT50.coverage - calT50.level) < 0.02 && (
                   <>
-                    {" "}Nominal {formatNumber(calHeadline.level, { percent: true, digits: 0, unit: "%" })} intervals
-                    cover {formatNumber(calHeadline.coverage, { percent: true, digits: 0, unit: "%" })} of outcomes:
-                    the ensemble is {calHeadline.coverage < calHeadline.level ? "over-confident" : "not over-confident"}.
+                    {" "}At the {pct(calT50.level)} level the t interval is close to nominal after{" "}
+                    {countWord(calLast.round, "experiment", "experiments")} ({pct(calT50.coverage, 1)}).
                   </>
                 )}
                 {calLast.rho !== null && calLast.rho >= 0.5 && (
                   <>
-                    {" "}Its spread does rank errors well (Spearman correlation between spread and error{" "}
-                    {formatNumber(calLast.rho, { digits: 2 })}): larger spread does mean larger error, but the spread
-                    is too small in absolute terms.
+                    {" "}The spread ranks errors well (Spearman correlation between spread and error{" "}
+                    {formatNumber(calLast.rho, { digits: 2 })}): larger spread does mean larger error.
                   </>
                 )}
                 {learned.preFix &&
@@ -1234,8 +1652,8 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
             <div class="chart-grid chart-grid--one">
               <LineChart
                 id="chart-learned-reliability"
-                title="Interval coverage against nominal level (learned ensemble)"
-                desc="For each nominal interval level, the fraction of true outcomes that fell inside the ensemble's Gaussian interval. A calibrated ensemble lies on the diagonal; points below it mean over-confidence."
+                title="Gaussian interval coverage against nominal level (learned ensemble)"
+                desc="For each nominal interval level, the fraction of true outcomes that fell inside the ensemble's Gaussian interval. A calibrated ensemble with many members lies on the diagonal; with few members even a calibrated one falls somewhat below it."
                 series={calSeries}
                 xLabel="Nominal interval level"
                 yLabel="Observed coverage"
@@ -1243,9 +1661,10 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
                 yMin={0}
                 yMax={1}
                 valueDigits={0}
-                refLines={[{ kind: "diag", label: "calibrated" }]}
+                refLines={[{ kind: "diag", label: "nominal" }]}
               >
-                Values carry the precision of the run's text report.
+                Gaussian intervals only; the table below adds the t intervals and the reference for an ensemble of
+                this size. Values carry the precision of the run's text report.
               </LineChart>
             </div>
             <div class="table-wrap">
@@ -1270,7 +1689,15 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
                         <td>{c.method === "gaussian" ? "Gaussian" : c.method === "t_predictive" ? "Student t predictive" : c.method}</td>
                         <td class="num">{formatNumber(c.level, { percent: true, digits: 0, unit: "%" })}</td>
                         <td class="num">{fmt(c.coverage, { percent: true, digits: 1, unit: "%" })}</td>
-                        {hasReference && <td class="num">{fmt(c.reference, { percent: true, digits: 1, unit: "%" })}</td>}
+                        {hasReference && (
+                          <td class="num">
+                            {c.reference !== null
+                              ? fmt(c.reference, { percent: true, digits: 1, unit: "%" })
+                              : c.method === "t_predictive"
+                                ? `${formatNumber(c.level, { percent: true, digits: 0, unit: "%" })} (the nominal level)`
+                                : "n/a"}
+                          </td>
+                        )}
                       </tr>
                     )),
                   )}
@@ -1284,11 +1711,62 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
       <div class="note caveat prose">
         <p><strong>Limits.</strong></p>
         <ul>
+          {
+            corrected.length > 0 && hasHeuristic && (
+              <li>
+                The corrected scores mostly reproduce the hand-written heuristic "push each object once": their
+                curves track it closely, because the prior term is what decides which object they push.
+                {igVsHeurMass?.final &&
+                  ` Information gain beats the heuristic on mass error ${atBudgets(igVsHeurMass.better)}, but by a small margin (${fmt(
+                    igVsHeurMass.final.diff,
+                    metricFmt("mass_rel", true),
+                  )} at budget ${igVsHeurMass.final.budget}).`}
+              </li>
+            )
+          }
+          {
+            corrected.length > 0 && (
+              <li>
+                The prior variance used for never-pushed objects comes from the scene generator's training mass
+                range. That is knowledge of the training distribution handed to the agent, not something it learned.
+              </li>
+            )
+          }
+          {
+            longHeld && longHeldSpread !== null && (
+              <li>
+                The advantage shrinks as the budget grows. At budget {learned.budget}, on the {metricPhrase(longHeld)},
+                the means of random, the heuristic and the corrected scores differ by at most{" "}
+                {`${formatNumber(longHeldSpread, { percent: true, digits: 1, unit: "%" })} of random's value${
+                  verdictOf("info_gain", longHeld) && corrected.includes("info_gain")
+                    ? ` (information gain is still ${VERDICT_TEXT[verdictOf("info_gain", longHeld)?.finalVerdict ?? "n/a"]})`
+                    : ""
+                }; most of the benefit is in reaching good estimates with fewer experiments.`}
+                {naive.length > 0 && " The spread-only scores are the exception: they are still well behind."}
+              </li>
+            )
+          }
           <li>
-            {countWord(learned.nScenes, "scene", "scenes")} with {countWord(learned.seeds.length, "seed", "seeds")}
-            ({countWord(learned.nUnits, "paired unit", "paired units")}); the planned comparison uses more seeds and
-            many more scenes.
+            {sameUnitsText(learned)}, all from the <code>{str("active_learned.preset")}</code> preset. The planned
+            comparison uses more seeds and many more scenes, and no out-of-distribution preset has been run through
+            the loop.
           </li>
+          {
+            hasCal && calOverconfident && (
+              <li>
+                The ensemble is still over-confident: its {pct(calT?.level ?? calG?.level ?? null)} intervals contain
+                the true outcome less often than they should (see the calibration check above).
+              </li>
+            )
+          }
+          {
+            corrected.length > 0 && (
+              <li>
+                Together, this is evidence that choosing experiments beats random choice when mass is the hidden
+                quantity. It is not yet evidence that learned curiosity beats a simple rule.
+              </li>
+            )
+          }
           {
             learned.preFix && (
               <li>
@@ -1501,5 +1979,15 @@ const scaleText = (a: ReturnType<typeof buildActive>) =>
 
   .muted.small {
     margin-top: var(--space-2);
+  }
+
+  .note.finding {
+    margin-top: var(--space-5);
+    max-width: 52rem;
+  }
+
+  table.data tr.is-baseline th,
+  table.data tr.is-baseline td {
+    color: var(--muted);
   }
 </style>

@@ -9,12 +9,17 @@ uv run python scripts/export_site_data.py --only results  # only results.json (a
 ```
 
 `results.json` is assembled from the eval JSON files under `results/` (gitignored local outputs)
-by copying values, never by re-typing them. When a new active-loop run lands, pass its directory:
+by copying values, never by re-typing them. The one computed addition is `paired_against` in the
+active-loop sections (see below). The current inputs are the defaults: `results/active/run2` for
+the fitted engine and `results/active_learned/run3_ind` for the learned ensemble, so the command
+that produced the current file is
 
 ```bash
-uv run python scripts/export_site_data.py --only results \
-    --active-learned results/active_learned/run2 --active-fitted results/active/run3
+uv run python scripts/export_site_data.py --only results --active-learned results/active_learned/run3_ind
 ```
+
+When a new active-loop run lands, pass its directory the same way (`--active-learned`,
+`--active-fitted`).
 
 Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4-json`
 (repeatable), `--m4-first-json`, `--fit-engine-json` (repeatable). Run with `--help` for all flags.
@@ -58,11 +63,12 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `sections.m4.n_scenes_per_split` | {split: int} | test scenes per split |
 | `sections.m4.training_seed` | int or null | training seed of the context model |
 | `sections.m4.probe_split` | string | split the linear probes were fitted on |
-| `sections.active_fitted` / `sections.active_learned` | `{source, n_scenes, seeds: int[], n_units}` | scenes per seed, seed list and units (scene x seed) of the run |
+| `sections.active_fitted` / `sections.active_learned` | `{source, n_scenes, seeds: int[], n_units}` | scenes per seed, seed list and units (scene x seed) of the run; `source` lists `summary.json` and, when `paired_against` was computed, `rows.json` |
 | `omitted` | {section: string} | sections that could not be sourced, with the reason |
 
-The models were trained once each (one training seed). The active-loop runs so far use one seed
-(`seeds: [0]`); the planned comparison is 5 seeds x 500 scenes. Say this next to the numbers.
+The models were trained once each (one training seed). The fitted-engine active-loop run uses one
+seed; the learned-ensemble run uses three (`seeds: [0, 1, 2]`). The planned comparison is 5 seeds
+x 500 scenes. Say this next to the numbers.
 
 ## `baselines`
 
@@ -191,7 +197,8 @@ iterate over `strategies`.
 | `paired_reference` | string or null | `random` when present: `diff` is strategy minus random |
 | `curves.<strategy>.<metric>` | array | one cell per budget, sorted |
 | `calibration` | object, learned only | see below |
-| `logmass_diagnostic_random` | any, optional | copied as-is if the run wrote it (newer runs) |
+| `logmass_diagnostic_random` | array, optional | learned only, newer runs; see below |
+| `paired_against` | object, optional | paired comparison with non-random references, computed from the run's `rows.json`; see below |
 
 A curve cell: `budget` (int), `mean`, `ci` (95% CI half-width), `n` (units), and when present
 `diff`, `diff_ci` (paired strategy minus random; negative is better for error metrics) and,
@@ -205,6 +212,27 @@ Metrics:
 - learned ensemble: `mass_rel`, `heldout@10`, `heldout@50` (from the model's own predicted
   frame 0), `mass_spread` (across-member std of mass). No friction or elasticity: the learned
   model has no explicit estimate of them.
+
+`logmass_diagnostic_random` (learned only, copied from the run's `summary.json`): one entry per
+budget on the `random` runs, splitting objects by whether they had been pushed at least once by
+that budget.
+
+| key | type | meaning |
+|---|---|---|
+| `round` | int | budget (experiments run so far) |
+| `std_pushed`, `std_unpushed` | number or null | mean across-member std of log mass, pushed / never-pushed objects |
+| `err_pushed`, `err_unpushed` | number or null | mean absolute error of the ensemble's log mass, same split |
+| `n_pushed`, `n_unpushed` | number | objects in each group (stored as floats); a group with 0 objects has `null` std and error |
+
+This is the evidence for why the spread-only scores fail: on never-pushed objects the spread
+stays near zero while the error stays large.
+
+`paired_against` (computed by the exporter, not copied): `{source, <reference>: {<strategy>:
+{<metric>: [{budget, diff, diff_ci, n}]}}}`. `diff` is the mean over units of strategy minus
+reference and `diff_ci` is 1.96 x the sample std of the per-unit differences / sqrt(n), the same
+statistic the run uses for its paired-with-random columns. The reference list is
+`PAIRED_REFERENCES` in the exporter (currently `heuristic`); a reference absent from the run is
+skipped, and the key is omitted when the run directory has no `rows.json`.
 
 `calibration` (learned only), parsed from the text report the run stores:
 
@@ -221,17 +249,21 @@ Metrics:
 | `by_round.<round>.text` | string | the report as written, for reference |
 
 These numbers have only the precision the text report prints (3 decimals or 3 significant
-digits). A calibrated ensemble has coverage equal to the level; the current one is far below
-(over-confident).
+digits). Compare the Student t predictive interval with its nominal level, and the Gaussian
+interval with `reference` (what a perfectly calibrated ensemble of `reference_k` members would
+give), not with the level. Coverage below either target means over-confidence.
 
 ### Caveats the Results page must carry
 
-- `active_learned` currently comes from `results/active_learned/run1`: 65 scenes, one seed, and
-  ensemble members that shared one warm start. It is a negative result for ensemble
-  disagreement and information gain. That run predates the change that gave those strategies a
-  prior over never-pushed objects, so its `disagreement` and `info_gain` rows are the spread-only
-  scores that newer runs call `disagreement_naive` and `info_gain_naive`. Label them that way,
-  or say so in the caption, until the run is replaced.
+- `active_learned` currently comes from `results/active_learned/run3_ind`: independently
+  trained members, train preset only. Its `disagreement` and `info_gain` rows are the corrected
+  scores (prior variance for never-pushed objects); `disagreement_naive` and `info_gain_naive`
+  are the original spread-only scores. The page must say that the corrected scores largely
+  reproduce the heuristic, that the prior variance is knowledge of the training mass range given
+  to the agent, and that no OOD preset has been run. The first run
+  (`results/active_learned/run1`: members sharing a warm start, pre-fix scores under the names
+  `disagreement` and `info_gain`) is still recognised and relabelled by the page if it is
+  exported again.
 - `active_fitted` is 48 scenes, one seed.
 - Fitted-engine identifiability numbers are not in any results file yet, so there is no
   `fit_engine` section (see `provenance.omitted`).

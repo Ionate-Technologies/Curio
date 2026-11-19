@@ -2,7 +2,7 @@
 
     uv run python scripts/export_site_data.py                      # everything
     uv run python scripts/export_site_data.py --only results       # just src/data/results.json
-    uv run python scripts/export_site_data.py --active-learned results/active_learned/run2
+    uv run python scripts/export_site_data.py --only results --active-learned <run dir>
 
 WHY one script: the site follows a "numbers rule" (apps/web/README.md): every number it shows
 comes from generated JSON, never from text typed by hand. Keeping the whole export in one place
@@ -30,7 +30,9 @@ Stages (all paths below are relative to apps/web):
    also Curio's first context experiment. Only mass gets a Curio estimate: the model has no
    explicit friction or elasticity read-out, so none is exported.
 4. `results`: `src/data/results.json`, assembled from the eval JSON files under results/ by
-   copying values, never by re-typing them, with a provenance block (git commit, generation
+   copying values, never by re-typing them (the one computed addition is the paired comparison
+   against a non-random reference, from the run's per-unit `rows.json`; see `paired_against`),
+   with a provenance block (git commit, generation
    time, scene and seed counts per section as recorded in the source files). The shape is
    documented in apps/web/src/data/README.md.
 
@@ -930,6 +932,80 @@ def active_section(run_dir: Path, engine: str) -> dict[str, Any]:
         }
     if "logmass_diagnostic_random" in doc:
         out["logmass_diagnostic_random"] = doc["logmass_diagnostic_random"]
+    rows_path = run_dir / "rows.json"
+    if rows_path.exists():
+        paired = paired_against(load_json_rows(rows_path), strategies, metrics, PAIRED_REFERENCES)
+        if paired:
+            out["paired_against"] = {"source": rel(rows_path), **paired}
+    return out
+
+
+PAIRED_REFERENCES: tuple[str, ...] = ("heuristic",)
+"""Non-random strategies every other strategy is also compared with, paired per unit. The run's
+summary.json only pairs against random; whether a model-based score beats the hand-written rule
+is the next question, so the exporter computes that comparison from the per-unit rows."""
+
+
+def load_json_rows(path: Path) -> list[dict[str, Any]]:
+    rows = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise ValueError(f"{path}: expected a list of per-unit rows")
+    return rows
+
+
+def paired_against(
+    rows: Sequence[Mapping[str, Any]],
+    strategies: Sequence[str],
+    metrics: Sequence[str],
+    references: Sequence[str],
+) -> dict[str, Any]:
+    """{reference: {strategy: {metric: [{budget, diff, diff_ci, n}]}}}, strategy minus reference.
+
+    Same statistic as the run's own paired columns (`scripts/run_active_learned.py`): the mean of
+    the per-unit differences and 1.96 x their sample std / sqrt(n), over the units (seed, scene)
+    that both strategies were scored on at that budget.
+    """
+    table: dict[tuple[str, int], dict[tuple[int, int], Mapping[str, Any]]] = {}
+    for r in rows:
+        key = (str(r["strategy"]), int(r["round"]))
+        table.setdefault(key, {})[(int(r["seed"]), int(r["scene"]))] = r
+    out: dict[str, Any] = {}
+    for ref in references:
+        if ref not in strategies:
+            continue
+        by_strategy: dict[str, Any] = {}
+        for s in strategies:
+            if s == ref:
+                continue
+            by_metric: dict[str, Any] = {}
+            for m in metrics:
+                cells = []
+                budgets = sorted({b for (st, b) in table if st == s})
+                for b in budgets:
+                    a, base = table.get((s, b), {}), table.get((ref, b), {})
+                    units = sorted(set(a) & set(base))
+                    vals = [
+                        float(a[u][m]) - float(base[u][m])
+                        for u in units
+                        if m in a[u] and m in base[u]
+                    ]
+                    if len(vals) < 2:
+                        continue
+                    x = np.asarray(vals, dtype=float)
+                    cells.append(
+                        {
+                            "budget": b,
+                            "diff": float(x.mean()),
+                            "diff_ci": float(1.96 * x.std(ddof=1) / np.sqrt(x.size)),
+                            "n": int(x.size),
+                        }
+                    )
+                if cells:
+                    by_metric[m] = cells
+            if by_metric:
+                by_strategy[s] = by_metric
+        if by_strategy:
+            out[ref] = by_strategy
     return out
 
 
@@ -997,8 +1073,9 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
                 "source": [r["source"] for r in v["runs"]],
                 "runs": [{"n_scenes": r["n_scenes"], "seed": r["seed"]} for r in v["runs"]],
             }
+        paired = v.get("paired_against")
         return {
-            "source": [v["source"]],
+            "source": [v["source"]] + ([paired["source"]] if paired else []),
             "n_scenes": v["n_scenes"],
             "seeds": v["seeds"],
             "n_units": v["n_units"],
@@ -1050,7 +1127,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--m4-first-json", type=Path, default=REPO_ROOT / "results/m4_eval.json")
     p.add_argument("--active-fitted", type=Path, default=REPO_ROOT / "results/active/run2")
-    p.add_argument("--active-learned", type=Path, default=REPO_ROOT / "results/active_learned/run1")
+    p.add_argument(
+        "--active-learned", type=Path, default=REPO_ROOT / "results/active_learned/run3_ind"
+    )
     p.add_argument(
         "--fit-engine-json",
         type=Path,

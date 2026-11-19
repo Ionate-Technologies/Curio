@@ -48,6 +48,8 @@ interface Props {
   xHeader?: string;
   /** Label of the band in the table ("95% CI"). */
   bandLabel?: string;
+  /** Legend heading in front of the muted series, if any are muted. */
+  mutedLabel?: string;
 }
 
 const {
@@ -66,6 +68,7 @@ const {
   bands = true,
   xHeader = xLabel,
   bandLabel = "95% CI",
+  mutedLabel,
 } = Astro.props;
 
 const W = 400;
@@ -78,7 +81,7 @@ for (const s of series) {
   for (const p of s.points) {
     xs.add(p.x);
     if (p.y !== null) ys.push(p.y);
-    if (bands && p.lo != null && p.hi != null) ys.push(p.lo, p.hi);
+    if (bands && !s.muted && p.lo != null && p.hi != null) ys.push(p.lo, p.hi);
   }
 }
 const xVals = [...xs].sort((a, b) => a - b);
@@ -120,6 +123,7 @@ const xValText = (v: number) => formatNumber(v, { digits: xValDigits });
 
 interface Drawn {
   label: string;
+  muted: boolean;
   colour: string;
   dash: string;
   marker: (typeof MARKERS)[number];
@@ -148,7 +152,7 @@ const drawn: Drawn[] = series.map((s) => {
     } else {
       seg.push(`${f(sx(p.x))},${f(sy(p.y))}`);
     }
-    if (bands && p.lo != null && p.hi != null) {
+    if (bands && !s.muted && p.lo != null && p.hi != null) {
       up.push(`${f(sx(p.x))},${f(sy(p.hi))}`);
       down.push(`${f(sx(p.x))},${f(sy(p.lo))}`);
     } else {
@@ -163,6 +167,7 @@ const drawn: Drawn[] = series.map((s) => {
     .join("");
   return {
     label: s.label,
+    muted: s.muted === true,
     colour: `var(--series-${k})`,
     dash: DASHES[k] ?? "none",
     marker,
@@ -171,6 +176,11 @@ const drawn: Drawn[] = series.map((s) => {
     marks,
   };
 });
+
+// Legend: emphasised series first, then the muted ones; drawing: muted ones underneath.
+const legendMain = drawn.filter((d) => !d.muted);
+const legendMuted = drawn.filter((d) => d.muted);
+const drawOrder = [...legendMuted, ...legendMain];
 
 const refs = refLines.map((r) => {
   if (r.kind === "h") {
@@ -206,10 +216,14 @@ const rows = xVals.map((x) => ({
   <p class="line-chart__title" aria-hidden="true">{title}</p>
   <ul class="line-chart__legend" aria-label="Legend">
     {
-      drawn.map((d) => (
-        <li>
+      [...legendMain, ...legendMuted].map((d, k) => (
+        <>
+          {d.muted && k === legendMain.length && legendMain.length > 0 && (
+            <li class="line-chart__legend-group">{mutedLabel ?? ""}</li>
+          )}
+        <li class:list={{ "is-muted": d.muted }}>
           <svg class="line-chart__swatch" viewBox="0 0 34 12" width="34" height="12" aria-hidden="true">
-            <path d="M1,6H33" stroke={d.colour} stroke-width="2" stroke-dasharray={d.dash} fill="none" />
+            <path d="M1,6H33" stroke={d.colour} stroke-width={d.muted ? 1.5 : 2} stroke-dasharray={d.dash} fill="none" />
             <path
               d={markerPath(d.marker, 17, 6, 3.2)}
               fill={markerIsOpen(d.marker) ? "none" : d.colour}
@@ -219,6 +233,7 @@ const rows = xVals.map((x) => ({
           </svg>
           <span>{d.label}</span>
         </li>
+        </>
       ))
     }
   </ul>
@@ -274,8 +289,8 @@ const rows = xVals.map((x) => ({
       }
     </g>
     {
-      drawn.map((d) => (
-        <g class="line-chart__series" style={`--c:${d.colour}`}>
+      drawOrder.map((d) => (
+        <g class:list={["line-chart__series", { "is-muted": d.muted }]} style={`--c:${d.colour}`}>
           {d.band.map((b) => <path class="line-chart__band" d={b} />)}
           {d.paths.map((p) => <path class="line-chart__line" d={p} stroke-dasharray={d.dash} />)}
           <path class:list={["line-chart__marks", { "is-open": markerIsOpen(d.marker) }]} d={d.marks} />
@@ -435,6 +450,32 @@ const rows = xVals.map((x) => ({
 
   .line-chart__marks.is-open {
     fill: none;
+  }
+
+  .line-chart__series.is-muted {
+    opacity: 0.55;
+  }
+
+  .line-chart__series.is-muted .line-chart__line {
+    stroke-width: 1.5;
+  }
+
+  .line-chart__legend li.is-muted {
+    color: var(--muted);
+  }
+
+  .line-chart__legend li.is-muted .line-chart__swatch {
+    opacity: 0.7;
+  }
+
+  .line-chart__legend li.line-chart__legend-group {
+    flex-basis: 100%;
+    color: var(--muted);
+    font-style: italic;
+  }
+
+  .line-chart__legend li.line-chart__legend-group:empty {
+    height: 0;
   }
 
   figcaption {

@@ -58,8 +58,11 @@ const cards = [
           predicts new scenes better, than one that experiments at random.
         </blockquote>
         <p>
-          The evidence so far is mixed. The first comparison of experiment-choosing strategies with a
-          learned model went against the hypothesis, and it was run at a small scale. The
+          The evidence so far supports part of it. On the training distribution, with mass as the hidden
+          property, choosing experiments beats choosing them at random. But the experiment-choosing scores
+          that work mostly reproduce a simple hand-written rule, "push each object once", so it is not yet
+          shown that a learned sense of uncertainty beats a simple rule. The first version of those scores
+          did worse than random, for a reason the log explains. The
           <a href={href("/results/")}>Results</a> page gives the numbers and their caveats, and the
           Status section below says what has and has not been done.
         </p>
@@ -119,28 +122,36 @@ const cards = [
           mass from the latent, and conditioning on the latent lowers rollout error.
         </li>
         <li>
-          An active-learning loop with four strategies for choosing experiments (random, a hand-written
-          heuristic, ensemble disagreement and information gain) and a small learned ensemble.
+          An active-learning loop that compares strategies for choosing experiments: random, a hand-written
+          heuristic, and model-based scores (ensemble disagreement and information gain) that use a small
+          ensemble of independently trained learned models.
+        </li>
+        <li>
+          A comparison over several seeds on the training distribution. The model-based scores, once
+          corrected to treat never-pushed objects as maximally uncertain about mass, beat random on mass
+          error and on predicting held-out experiments, over most of the budget range.
         </li>
       </ul>
 
       <h3>Not done, or not yet in Curio's favour</h3>
       <div class="note caveat">
         <p>
-          <strong>The first active-learning comparison is a negative result.</strong> Ensemble
-          disagreement and information gain both did worse than random experiments; only the
-          hand-written heuristic beat random, and only with few experiments.
+          <strong>Learned curiosity has not been shown to beat a simple rule.</strong> The corrected
+          model-based scores track the hand-written heuristic "push each object once" closely, and their
+          margin over it is small. What drives them is a prior over never-pushed objects taken from the
+          training mass range, which is knowledge handed to the agent.
         </p>
         <p>
-          The ensemble is badly over-confident, so the strategies keep pushing the same objects. Its
-          members shared one starting point and most were trained for fewer steps, which is the suspected
-          cause. That explanation has not been tested.
+          The original model-based scores, which read the ensemble members' disagreement as uncertainty,
+          did worse than random, and still do with independently trained members: on an object nobody
+          has pushed, every member predicts the same average mass, so they agree exactly where the
+          uncertainty is largest. The ensemble is also still over-confident.
         </p>
       </div>
       <ul>
         <li>
-          The planned full comparison, with several seeds and many more scenes, has not been run. The
-          first run used one seed and a small set of scenes.
+          The planned full comparison, with more seeds and many more scenes, has not been run, and no
+          out-of-distribution scenes have been run through the active loop.
         </li>
         <li>The write-up and the release of model weights and data have not started.</li>
         <li>
