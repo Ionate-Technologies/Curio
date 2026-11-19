@@ -19,7 +19,10 @@ uv run python scripts/export_site_data.py --only results --active-learned result
 ```
 
 When a new active-loop run lands, pass its directory the same way (`--active-learned`,
-`--active-fitted`).
+`--active-fitted`). The out-of-distribution runs of the learned loop default to
+`results/active_learned/run4_ood_{mass,friction,elasticity,objects}`; pass
+`--active-learned-ood <dir>` (repeatable) to replace that list. A missing directory fails the
+export.
 
 Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4-json`
 (repeatable), `--m4-first-json`, `--fit-engine-json` (repeatable). Run with `--help` for all flags.
@@ -46,6 +49,7 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `m4` | object | Milestone 4: context model, probes, z vs no-z, OOD mass |
 | `active_fitted` | object | active loop with the fitted engine as the model |
 | `active_learned` | object | active loop with the learned ensemble as the model |
+| `active_learned_ood` | object | the same loop on the OOD presets, one run per preset |
 | `fit_engine` | object, optional | present only if `--fit-engine-json` files were given (currently absent) |
 
 ## `provenance`
@@ -64,6 +68,7 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `sections.m4.training_seed` | int or null | training seed of the context model |
 | `sections.m4.probe_split` | string | split the linear probes were fitted on |
 | `sections.active_fitted` / `sections.active_learned` | `{source, n_scenes, seeds: int[], n_units}` | scenes per seed, seed list and units (scene x seed) of the run; `source` lists `summary.json` and, when `paired_against` was computed, `rows.json` |
+| `sections.active_learned_ood` | `{source, runs: {preset: {source, n_scenes, seeds, n_units}}}` | `source` lists every run's files; `runs` has the same counts as above, per preset |
 | `omitted` | {section: string} | sections that could not be sourced, with the reason |
 
 The models were trained once each (one training seed). The fitted-engine active-loop run uses one
@@ -234,6 +239,16 @@ statistic the run uses for its paired-with-random columns. The reference list is
 `PAIRED_REFERENCES` in the exporter (currently `heuristic`); a reference absent from the run is
 skipped, and the key is omitted when the run directory has no `rows.json`.
 
+## `active_learned_ood`
+
+| key | type | meaning |
+|---|---|---|
+| `presets` | string[] | presets in the order the runs were given (default: `ood_mass`, `ood_friction`, `ood_elasticity`, `ood_objects`) |
+| `runs.<preset>` | object | an `active_learned`-shaped section for that run (curves, `paired_against`, `calibration`, ...), plus `shift` |
+| `runs.<preset>.shift[]` | array | `{property, train: [lo, hi], preset: [lo, hi]}` for each scene-generator range the preset changes (copied from `curio.env.generator.RANGES`; `property` is a field name such as `mass` or `n_objects`) |
+
+Each run's `preset` must be a non-train preset and appear once; the exporter fails otherwise.
+
 `calibration` (learned only), parsed from the text report the run stores:
 
 | key | type | meaning |
@@ -259,11 +274,15 @@ give), not with the level. Coverage below either target means over-confidence.
   trained members, train preset only. Its `disagreement` and `info_gain` rows are the corrected
   scores (prior variance for never-pushed objects); `disagreement_naive` and `info_gain_naive`
   are the original spread-only scores. The page must say that the corrected scores largely
-  reproduce the heuristic, that the prior variance is knowledge of the training mass range given
-  to the agent, and that no OOD preset has been run. The first run
+  reproduce the heuristic, and that the prior variance is knowledge of the training mass range given
+  to the agent. The first run
   (`results/active_learned/run1`: members sharing a warm start, pre-fix scores under the names
   `disagreement` and `info_gain`) is still recognised and relabelled by the page if it is
   exported again.
+- `active_learned_ood` uses the same members and scale as `active_learned`, one run per preset.
+  The page must say that the members were trained on the train preset only, that the corrected
+  scores' prior is still the training mass range (wrong for every object on `ood_mass`), and
+  compare against the heuristic, not only against random.
 - `active_fitted` is 48 scenes, one seed.
 - Fitted-engine identifiability numbers are not in any results file yet, so there is no
   `fit_engine` section (see `provenance.omitted`).

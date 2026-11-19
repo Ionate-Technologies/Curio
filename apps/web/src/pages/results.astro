@@ -736,6 +736,112 @@ const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
     "paired unit",
     "paired units",
   )}`;
+
+// --- 5. Learned ensemble out of distribution ----------------------------------------------------
+
+const OODL = "active_learned_ood";
+/** The intermediate budget the OOD tables show next to the final one (a display choice). */
+const OOD_MID_BUDGET = 4;
+const oodPresetLabel = (p: string) => splitLabel(`test_${p}`);
+const SHIFT_LABEL: Record<string, string> = { mass: "mass", friction: "friction", elasticity: "elasticity", n_objects: "objects per scene" };
+type CellVerdict = "better" | "worse" | "unclear" | "n/a";
+const cellVerdict = (c: Cell | null): CellVerdict =>
+  !c || c.diff === null || c.diffCi === null ? "n/a" : c.diff + c.diffCi < 0 ? "better" : c.diff - c.diffCi > 0 ? "worse" : "unclear";
+/** Paired cells of strategy minus `ref` (from the exporter's rows.json comparison). */
+function pairedCells(sec: string, ref: string, s: string, m: string): Cell[] {
+  const P = `${sec}.paired_against`;
+  if (!has(sec, "paired_against") || !has(P, ref) || !has(`${P}.${ref}`, s) || !has(`${P}.${ref}.${s}`, m)) return [];
+  const k = `${P}.${ref}.${s}.${m}`;
+  return list(k).map((_, i) => ({
+    budget: reqNum(`${k}.${i}.budget`),
+    mean: null,
+    ci: null,
+    n: num(`${k}.${i}.n`),
+    diff: num(`${k}.${i}.diff`),
+    diffCi: num(`${k}.${i}.diff_ci`),
+  }));
+}
+const oodRuns = strList(`${OODL}.presets`).map((preset) => {
+  const sec = `${OODL}.runs.${preset}`;
+  const a = buildActive(sec);
+  const shift = list(`${sec}.shift`).map((_, i) => ({
+    property: str(`${sec}.shift.${i}.property`),
+    train: numList(`${sec}.shift.${i}.train`),
+    preset: numList(`${sec}.shift.${i}.preset`),
+  }));
+  const at = (s: string, m: string, b: number) => a.cells(s, m)?.find((c) => c.budget === b) ?? null;
+  const vsHeur = (s: string, m: string) => {
+    const cs = pairedCells(sec, "heuristic", s, m).filter((c) => c.budget > 0);
+    return {
+      cells: cs,
+      better: cs.filter((c) => cellVerdict(c) === "better").map((c) => c.budget),
+      worse: cs.filter((c) => cellVerdict(c) === "worse").map((c) => c.budget),
+      final: cs.find((c) => c.budget === a.budget) ?? null,
+      mid: cs.find((c) => c.budget === OOD_MID_BUDGET) ?? null,
+    };
+  };
+  const calRounds = has(sec, "calibration") ? numList(`${sec}.calibration.rounds`) : [];
+  const calLastRound = calRounds.length > 0 ? Math.max(...calRounds) : null;
+  const t90 =
+    calLastRound === null
+      ? null
+      : (list(`${sec}.calibration.by_round.${calLastRound}.coverage`)
+          .map((_, i) => `${sec}.calibration.by_round.${calLastRound}.coverage.${i}`)
+          .filter((k) => str(`${k}.method`) === "t_predictive")
+          .map((k) => ({ level: reqNum(`${k}.level`), coverage: num(`${k}.coverage`) }))
+          .reduce<{ level: number; coverage: number | null } | null>((x, c) => (x === null || c.level > x.level ? c : x), null) ?? null);
+  return {
+    preset,
+    sec,
+    a,
+    label: oodPresetLabel(preset),
+    /** "heavier objects": the label without its parenthetical, for running text. */
+    short: oodPresetLabel(preset).replace(/\s*\(.*\)$/, "").toLowerCase(),
+    shift,
+    at,
+    vsHeur,
+    calLastRound,
+    t90,
+    massChart: a.charts.find((c) => c.metric === "mass_rel") ?? null,
+  };
+});
+type OodRun = (typeof oodRuns)[number];
+const OOD_METRICS = ["mass_rel", "heldout@10"].filter((m) => oodRuns.every((r) => r.a.metrics.includes(m)));
+const oodCorrected = (r: OodRun) => r.a.strategies.filter((s) => s === "disagreement" || s === "info_gain");
+const oodTableStrategies = (r: OodRun) => r.a.strategies.filter((s) => s !== r.a.ref);
+const rangeText = (v: readonly number[], digits: number) =>
+  v.length === 2 ? `${formatNumber(v[0] ?? 0, { digits })} to ${formatNumber(v[1] ?? 0, { digits })}` : "n/a";
+const shiftText = (r: OodRun) =>
+  joinWords(
+    r.shift.map((s) => {
+      const d = s.property === "n_objects" ? 0 : s.property === "mass" ? 1 : 2;
+      return `${SHIFT_LABEL[s.property] ?? s.property} ${rangeText(s.preset, d)} instead of ${rangeText(s.train, d)}`;
+    }),
+  );
+/** Presets on which every non-naive strategy beats random on mass error at the intermediate budget. */
+const oodAllBeatRandomMid = oodRuns.filter((r) =>
+  r.a.strategies
+    .filter((s) => s !== r.a.ref && !r.a.isNaive(s))
+    .every((s) => cellVerdict(r.at(s, "mass_rel", OOD_MID_BUDGET)) === "better"),
+);
+const oodNaiveWorse = oodRuns.every((r) =>
+  r.a.strategies.filter((s) => r.a.isNaive(s)).every((s) => cellVerdict(r.a.finalCell(s, "mass_rel")) === "worse"),
+);
+/** "Information gain better than the heuristic at budgets 4 to 10; Ensemble disagreement ..." on mass error. */
+const oodVsHeurText = (r: OodRun) =>
+  oodCorrected(r)
+    .map((s) => {
+      const v = r.vsHeur(s, "mass_rel");
+      const parts = [
+        v.better.length > 0 ? `better ${atBudgets(v.better)}` : null,
+        v.worse.length > 0 ? `worse ${atBudgets(v.worse)}` : null,
+      ].filter((x): x is string => x !== null);
+      return `${r.a.label(s)} is ${parts.length > 0 ? joinWords(parts) : "never clearly different"}`;
+    })
+    .join("; ");
+const oodMass = oodRuns.find((r) => r.shift.some((s) => s.property === "mass")) ?? null;
+const oodMassLowest = oodMass ? lowestAtFinal(oodMass.a, "mass_rel") : null;
+const learnedT90 = topCov(calLast, "t_predictive");
 ---
 
 <Base
@@ -836,10 +942,20 @@ const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
             )
             .join("; ")}.`}
         </li>
+        {
+          oodRuns.length > 0 && (
+            <li>
+              <strong>Out of distribution</strong> ({countWord(oodRuns.length, "preset", "presets")}, each shifting one property
+              of the scenes): choosing experiments beats random on mass error at budget {OOD_MID_BUDGET} on{" "}
+              {oodAllBeatRandomMid.length === oodRuns.length ? "all of them" : joinWords(oodAllBeatRandomMid.map((r) => r.short))}.
+              Against the heuristic, the corrected scores win by a small margin on some presets and lose on others:{" "}
+              {oodRuns.map((r) => `${r.short}: ${oodVsHeurText(r)}`).join(". ")}.
+            </li>
+          )
+        }
         <li>
-          Not done: the planned comparison, with more seeds and many more scenes, and any out-of-distribution
-          preset in the active loop. Each model outside the ensemble was trained once. This is not enough to settle the
-          question.
+          Not done: the planned comparison, with more seeds and many more scenes. Each model outside the ensemble was
+          trained once, and each out-of-distribution preset was run once. This is not enough to settle the question.
         </li>
       </ul>
     </section>
@@ -850,6 +966,7 @@ const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
         <li><a href="#m4">Inferring hidden mass</a></li>
         <li><a href="#active-fitted">Choosing experiments: fitted engine</a></li>
         <li><a href="#active-learned">Choosing experiments: learned ensemble</a></li>
+        <li><a href="#active-ood">Out of distribution</a></li>
       </ol>
     </nav>
 
@@ -1748,8 +1865,8 @@ const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
           }
           <li>
             {sameUnitsText(learned)}, all from the <code>{str("active_learned.preset")}</code> preset. The planned
-            comparison uses more seeds and many more scenes, and no out-of-distribution preset has been run through
-            the loop.
+            comparison uses more seeds and many more scenes. The out-of-distribution runs are in the{" "}
+            <a href="#active-ood">next section</a>.
           </li>
           {
             hasCal && calOverconfident && (
@@ -1786,6 +1903,203 @@ const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
         </ul>
       </div>
       <Provenance section="active_learned" />
+    </section>
+
+    <!-- 5. Learned ensemble out of distribution ----------------------------------------------- -->
+    <section class="section" id="active-ood" aria-labelledby="ood-title">
+      <div class="prose">
+        <p class="eyebrow">Milestone 5</p>
+        <h2 id="ood-title">Out of distribution</h2>
+        <p>
+          The same loop, the same {learned.members ? countWord(learned.members.length, "ensemble member", "ensemble members") : "ensemble members"}
+          and the same strategies as above, on scenes from {countWord(oodRuns.length, "preset", "presets")} that each move one
+          range of the scene generator outside what the members were trained on:{" "}
+          {joinWords(oodRuns.map((r) => `${r.short}, with ${shiftText(r)}`))}. Each run covers{" "}
+          {joinWords(oodRuns.map((r) => r.a.nUnits).filter((n, i, xs) => xs.indexOf(n) === i).map((n) => countWord(n, "paired unit", "paired units")))}
+          ({joinWords(oodRuns.map((r) => scaleText(r.a)).filter((t, i, xs) => xs.indexOf(t) === i))}). Only mass is scored, so on the
+          friction and elasticity presets the shifted property is not measured directly, only through its effect on
+          the mass estimate and on prediction.
+        </p>
+      </div>
+
+      <div class="note finding prose">
+        <p>
+          <strong>Finding.</strong> Choosing experiments still beats random choice early on:{" "}
+          {oodAllBeatRandomMid.length === oodRuns.length
+            ? `on every preset`
+            : `on ${joinWords(oodAllBeatRandomMid.map((r) => r.short))}`}, the heuristic and the corrected scores all have
+          lower mass error than random at budget {OOD_MID_BUDGET} (paired 95% intervals that exclude zero).
+          {oodNaiveWorse && " The spread-only scores end worse than random on every preset."}
+        </p>
+        <p>Against the hand-written heuristic, on mass error (paired, as above):</p>
+        <ul>
+          {oodRuns.map((r) => (
+            <li>
+              <strong>{r.label}:</strong> {oodVsHeurText(r)}.
+            </li>
+          ))}
+        </ul>
+        <p>Where a corrected score beats the heuristic, the margin is small (table below).</p>
+        {
+          oodMass && oodMassLowest && (
+            <p>
+              On heavier objects every strategy stays far from the true masses: the lowest mass error at budget{" "}
+              {oodMassLowest.cell.budget} is {fmt(oodMassLowest.cell.mean, metricFmt("mass_rel"))} ({learned.label(oodMassLowest.strategy)}).
+              The model was not trained on such masses, and the prior the corrected scores use for never-pushed objects
+              comes from the training range, so it is wrong for every object in these scenes.
+            </p>
+          )
+        }
+      </div>
+
+      <div class="chart-grid">
+        {
+          oodRuns.map(
+            (r) =>
+              r.massChart && (
+                <LineChart
+                  id={`chart-ood-${r.preset.replace(/[^a-z0-9]/gi, "-")}`}
+                  title={`${r.massChart.meta.label}: ${r.short}`}
+                  desc={`${r.massChart.meta.label} against the number of experiments run on the ${r.preset} preset, one line per strategy, with 95% confidence bands for the main strategies. The original spread-only scores are drawn fainter, without bands.`}
+                  series={r.massChart.series}
+                  xLabel="Experiments run (budget)"
+                  yLabel={r.massChart.meta.axis}
+                  yPercent={r.massChart.meta.percent === true}
+                  yMin={0}
+                  valueDigits={r.massChart.meta.digits}
+                  mutedLabel="Original scores, kept as baselines:"
+                />
+              ),
+          )
+        }
+      </div>
+
+      {
+        OOD_METRICS.map((m) => (
+          <div class="table-wrap">
+            <table class="data">
+              <caption>
+                {metricMeta(m).label}: mean, and paired difference from random (95% CI; negative is better)
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Strategy</th>
+                  <th scope="col">B = {OOD_MID_BUDGET}</th>
+                  <th scope="col">vs random, B = {OOD_MID_BUDGET}</th>
+                  <th scope="col">B = {oodRuns[0]?.a.budget}</th>
+                  <th scope="col">vs random, B = {oodRuns[0]?.a.budget}</th>
+                </tr>
+              </thead>
+              {oodRuns.map((r) => (
+                <tbody>
+                  <tr class="group">
+                    <th scope="colgroup" colspan="5">
+                      {r.label}
+                    </th>
+                  </tr>
+                  {[r.a.ref, ...oodTableStrategies(r)]
+                    .filter((s): s is string => s !== null)
+                    .map((s) => {
+                      const mid = r.at(s, m, OOD_MID_BUDGET);
+                      const fin = r.at(s, m, r.a.budget);
+                      const d = (c: Cell | null) =>
+                        s === r.a.ref ? "reference" : c && c.diff !== null ? `${fmt(c.diff, metricFmt(m, true))} ± ${fmt(c.diffCi, metricFmt(m))}` : "n/a";
+                      return (
+                        <tr class:list={{ "is-baseline": r.a.isNaive(s) }}>
+                          <th scope="row">{r.a.label(s)}</th>
+                          <td class="num">{fmt(mid?.mean ?? null, metricFmt(m))}</td>
+                          <td class="num">{d(mid)}</td>
+                          <td class="num">{fmt(fin?.mean ?? null, metricFmt(m))}</td>
+                          <td class="num">{d(fin)}</td>
+                        </tr>
+                      );
+                    })}
+                </tbody>
+              ))}
+            </table>
+          </div>
+        ))
+      }
+
+      <h3 class="subhead">Against the hand-written heuristic</h3>
+      <div class="table-wrap">
+        <table class="data">
+          <caption>Paired comparison with the heuristic (strategy minus heuristic; negative is better)</caption>
+          <thead>
+            <tr>
+              <th scope="col">Strategy</th>
+              <th scope="col">Metric</th>
+              <th scope="col">Better than the heuristic</th>
+              <th scope="col">Worse than the heuristic</th>
+              <th scope="col">Difference at B = {OOD_MID_BUDGET} (95% CI)</th>
+              <th scope="col">Difference at B = {oodRuns[0]?.a.budget} (95% CI)</th>
+            </tr>
+          </thead>
+          {oodRuns.map((r) => (
+            <tbody>
+              <tr class="group">
+                <th scope="colgroup" colspan="6">
+                  {r.label}
+                </th>
+              </tr>
+              {oodCorrected(r).flatMap((s) =>
+                OOD_METRICS.map((m) => {
+                  const v = r.vsHeur(s, m);
+                  const d = (c: Cell | null) =>
+                    c && c.diff !== null ? `${fmt(c.diff, metricFmt(m, true))} ± ${fmt(c.diffCi, metricFmt(m))}` : "n/a";
+                  return (
+                    <tr>
+                      <th scope="row">{r.a.label(s)}</th>
+                      <td>{metricMeta(m).label}</td>
+                      <td>{atBudgets(v.better).replace(/^at /, "")}</td>
+                      <td>{atBudgets(v.worse).replace(/^at /, "")}</td>
+                      <td class="num">{d(v.mid)}</td>
+                      <td class="num">{d(v.final)}</td>
+                    </tr>
+                  );
+                }),
+              )}
+            </tbody>
+          ))}
+        </table>
+      </div>
+      <p class="muted small prose">
+        Computed by the exporter from each run's per-unit rows, the same way as the comparison with the heuristic
+        above. A budget counts as better (or worse) when the whole 95% confidence interval of the paired difference
+        is below (or above) zero.
+      </p>
+
+      <div class="note caveat prose">
+        <p><strong>Limits.</strong></p>
+        <ul>
+          <li>
+            The ensemble members were trained on the training preset only. Each preset was run once at the same scale
+            as the training-range run, not the planned comparison with more seeds and many more scenes.
+          </li>
+          <li>
+            The corrected scores' prior for never-pushed objects is the training mass range in every run, including
+            the heavier-objects preset, where no true mass lies inside it.
+          </li>
+          {
+            oodRuns.some((r) => r.t90 && r.t90.coverage !== null) && (
+              <li>
+                {oodRuns.every((r) => r.t90 && r.t90.coverage !== null && r.t90.coverage < r.t90.level)
+                  ? "The ensemble is over-confident on every preset. "
+                  : ""}
+                After {oodRuns[0]?.calLastRound ?? "the last"} experiments on the random runs, its{" "}
+                {pct(oodRuns[0]?.t90?.level ?? null)} Student t intervals cover{" "}
+                {joinWords(oodRuns.map((r) => `${pct(r.t90?.coverage ?? null, 1)} of outcomes on ${r.short}`))}
+                {learnedT90 && learnedT90.coverage !== null && `, against ${pct(learnedT90.coverage, 1)} on the training range`}.
+              </li>
+            )
+          }
+          <li>
+            The heuristic needs no model at all. In every preset here, pushing each object once is still a good plan, so
+            these runs do not test a setting where a learned sense of uncertainty would have to do better than that.
+          </li>
+        </ul>
+      </div>
+      <Provenance section="active_learned_ood" />
     </section>
 
     <p class="prose section muted">
@@ -1984,6 +2298,12 @@ const sameUnitsText = (a: ReturnType<typeof buildActive>) =>
   .note.finding {
     margin-top: var(--space-5);
     max-width: 52rem;
+  }
+
+  table.data tr.group th {
+    padding-top: var(--space-4);
+    font-weight: 650;
+    border-bottom: 1px solid var(--border-strong);
   }
 
   table.data tr.is-baseline th,

@@ -71,7 +71,10 @@ const cards = [
           The evidence so far supports part of it. On the training distribution, with mass as the hidden
           property, choosing experiments beats choosing them at random. But the experiment-choosing scores
           that work mostly reproduce a simple hand-written rule, "push each object once", so it is not yet
-          shown that a learned sense of uncertainty beats a simple rule. The first version of those scores
+          shown that a learned sense of uncertainty beats a simple rule. On scenes that shift one property
+          outside the training range, choosing experiments still beats random, but against the simple rule
+          the learned scores win narrowly on some shifts and lose on heavier objects, which the model cannot
+          estimate. The first version of those scores
           did worse than random, for a reason the log explains. The
           <a href={href("/results/")}>Results</a> page gives the numbers and their caveats, and the
           Status section below says what has and has not been done.
@@ -141,6 +144,11 @@ const cards = [
           corrected to treat never-pushed objects as maximally uncertain about mass, beat random on mass
           error and on predicting held-out experiments, over most of the budget range.
         </li>
+        <li>
+          The same comparison on four out-of-distribution presets (heavier objects, higher friction,
+          bouncier objects, more objects). Choosing experiments beats random on mass error early on every
+          one of them.
+        </li>
       </ul>
 
       <h3>Not done, or not yet in Curio's favour</h3>
@@ -149,7 +157,10 @@ const cards = [
           <strong>Learned curiosity has not been shown to beat a simple rule.</strong> The corrected
           model-based scores track the hand-written heuristic "push each object once" closely, and their
           margin over it is small. What drives them is a prior over never-pushed objects taken from the
-          training mass range, which is knowledge handed to the agent.
+          training mass range, which is knowledge handed to the agent. Out of distribution the margin
+          holds for higher friction and more objects, vanishes for bouncier objects, and reverses for
+          heavier objects, where the model does not extrapolate and every strategy stays far from the
+          true masses.
         </p>
         <p>
           The original model-based scores, which read the ensemble members' disagreement as uncertainty,
@@ -160,8 +171,8 @@ const cards = [
       </div>
       <ul>
         <li>
-          The planned full comparison, with more seeds and many more scenes, has not been run, and no
-          out-of-distribution scenes have been run through the active loop.
+          The planned full comparison, with more seeds and many more scenes, has not been run; each
+          out-of-distribution preset was run once, at the same scale as the training-range run.
         </li>
         <li>The write-up and the release of model weights and data have not started.</li>
         <li>

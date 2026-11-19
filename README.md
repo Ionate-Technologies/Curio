@@ -20,9 +20,13 @@ With corrected scores and independently trained members (200 scenes x 3 seeds, t
 disagreement and information gain beat random on mass error and held-out rollout error over
 most budgets, but they largely reproduce the hand-written "push each object once" heuristic,
 and the original scores are still worse than random (see "Milestone 5: active-loop results").
-So choosing experiments beats random choice here; learned curiosity beating a simple rule is not
-shown. The full 5 seeds x 500 scenes comparison and the OOD presets have not been run. The
-website (`apps/web`) is built but not deployed; the Milestone 6 write-up is not started.
+The same comparison on the four OOD presets (same members and scale) shows choosing experiments
+beating random on mass error early on every preset; against the heuristic, the corrected scores
+win by a small margin on higher friction and more objects, tie or lose on bouncier objects, and
+lose on heavier objects, where the model does not extrapolate and every strategy stays far from
+the true masses. So choosing experiments beats random choice; learned curiosity beating a simple
+rule is not shown. The full 5 seeds x 500 scenes comparison has not been run. The website
+(`apps/web`) is built but not deployed; the Milestone 6 write-up is not started.
 
 ## Quickstart
 
@@ -322,11 +326,53 @@ What it shows, and its limits:
 - The prior variance is knowledge of the training mass range handed to the agent.
 - By budget 10 the strategies other than the spread-only ones end close together on the 50-step
   held-out error.
-- One preset (train), 200 scenes x 3 seeds, not the planned 5 seeds x 500 scenes; no OOD presets.
+- One preset (train), 200 scenes x 3 seeds, not the planned 5 seeds x 500 scenes (the OOD presets
+  follow below).
 - The ensemble is still over-confident: compare the t-interval coverage with its nominal level,
   and the Gaussian coverage with the "perfectly calibrated K=5" reference, in `summary.txt`.
 - So this is evidence that choosing experiments beats random choice when mass is the hidden
   quantity, not yet evidence that learned curiosity beats a simple rule.
+
+### Out of distribution (`results/active_learned/run4_ood_*`)
+
+The same members, strategies and scale (200 scenes x 3 seeds), once per OOD preset
+(`ood_mass`, `ood_friction`, `ood_elasticity`, `ood_objects`; each moves one generator range
+outside the training one, see `curio/env/generator.py`). The members were trained on the train
+preset only. Each run took about 25 to 27 minutes of wall time with 54 workers.
+
+```bash
+for p in mass friction elasticity objects; do
+  uv run python scripts/run_active_learned.py \
+    --members runs/ens_ind/s11/ctx_imp/last.pt,runs/ens_ind/s12/ctx_imp/last.pt,runs/ens_ind/s13/ctx_imp/last.pt,runs/ens_ind/s14/ctx_imp/last.pt,runs/ens_ind/s15/ctx_imp/last.pt \
+    --preset ood_$p --scenes 200 --budget 10 --seeds 0,1,2 \
+    --strategies random,heuristic,disagreement,info_gain,disagreement_naive,info_gain_naive \
+    --workers 54 --out results/active_learned/run4_ood_$p
+done
+
+# Site data (these four directories are the exporter's default for --active-learned-ood)
+uv run python scripts/export_site_data.py --only results
+```
+
+What they show, and their limits (the site pairs every strategy with random and with the
+heuristic, from `rows.json`):
+
+- On every preset the heuristic and both corrected scores beat random on mass error after a few
+  experiments; the spread-only scores end worse than random on every preset.
+- Against the heuristic on mass error: on `ood_friction`, `info_gain` is better from budget 4 and
+  `disagreement` ties it; on `ood_objects`, both corrected scores are better from budget 6; on
+  `ood_elasticity`, `info_gain` is never clearly different and `disagreement` is worse at almost
+  every budget (and ends no better than random); on `ood_mass`, both are worse at almost every
+  budget. Every margin in the corrected scores' favour is small.
+- On `ood_mass` every strategy plateaus far from the true masses: the model was trained on
+  lighter objects and does not extrapolate (as in Milestone 4), and the corrected scores' prior
+  is the training mass range, which no true mass in this preset falls inside. `info_gain` beats
+  random only up to budget 8 and ends slightly worse; `disagreement` is worse from budget 7. The
+  ensemble's predictive intervals are also least well calibrated on this preset.
+- With more objects per scene, random needs more pushes to touch every object, so the gap to
+  random lasts to budget 10; on friction and elasticity the picture is close to the train preset.
+- One run per preset, not the planned 5 seeds x 500 scenes. In every preset, pushing each object
+  once is still a good plan, so these runs do not test the setting where learned curiosity would
+  have to beat it.
 
 The fitted-engine result (`results/active/run2`) stands as it was: the heuristic beats random,
 and expected information roughly ties random.

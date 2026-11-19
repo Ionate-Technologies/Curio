@@ -174,6 +174,33 @@ def test_active_section_pairs_against_heuristic_from_rows(
     assert out["logmass_diagnostic_random"][0]["std_pushed"] is None
 
 
+def test_active_ood_section_keys_runs_by_preset(export: ModuleType, tmp_path: Path) -> None:
+    cell = {"mean": 0.0, "ci": 0.0, "n": 1}
+    dirs = []
+    for preset in ("ood_objects", "ood_mass", "train"):
+        d = tmp_path / preset
+        d.mkdir()
+        args = {"scenes": 1, "seeds": "0", "budget": 1, "preset": preset}
+        summary = {"random": {"mass_rel": {"0": cell}}}
+        doc = {"meta": {"args": args, "n_units": 1}, "summary": summary}
+        (d / "summary.json").write_text(json.dumps(doc))
+        dirs.append(d)
+    sec = export.active_ood_section(dirs[:2], "learned_ensemble")
+    assert sec["presets"] == ["ood_objects", "ood_mass"]
+    assert sec["runs"]["ood_mass"]["shift"] == [
+        {"property": "mass", "train": [0.5, 2.0], "preset": [3.0, 5.0]}
+    ]
+    assert sec["runs"]["ood_objects"]["shift"][0]["property"] == "n_objects"
+    with pytest.raises(FileNotFoundError):
+        export.active_ood_section([tmp_path / "missing"], "learned_ensemble")
+    with pytest.raises(ValueError):
+        export.active_ood_section(dirs[2:], "learned_ensemble")
+    with pytest.raises(ValueError):
+        export.active_ood_section([dirs[1], dirs[1]], "learned_ensemble")
+    default = export.parse_args([]).active_learned_ood
+    assert [p.name for p in default] == [f"run4_{p}" for p in export.OOD_PRESETS]
+
+
 def test_stacked_pairs_needs_contact_rest_and_overlap(export: ModuleType) -> None:
     frame = np.zeros((6, 8))
     mask = np.zeros(6, dtype=bool)

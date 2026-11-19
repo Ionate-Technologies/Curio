@@ -3,6 +3,7 @@
     uv run python scripts/export_site_data.py                      # everything
     uv run python scripts/export_site_data.py --only results       # just src/data/results.json
     uv run python scripts/export_site_data.py --only results --active-learned <run dir>
+    uv run python scripts/export_site_data.py --only results --active-learned-ood <dir> ...
 
 WHY one script: the site follows a "numbers rule" (apps/web/README.md): every number it shows
 comes from generated JSON, never from text typed by hand. Keeping the whole export in one place
@@ -1076,6 +1077,45 @@ def paired_against(
     return out
 
 
+OOD_LEARNED_RUNS: tuple[str, ...] = tuple(
+    f"results/active_learned/run4_ood_{p.removeprefix('ood_')}" for p in OOD_PRESETS
+)
+"""Default run directories of the learned active loop on the OOD presets, one per preset."""
+
+
+def preset_shift(preset: str) -> list[dict[str, Any]]:
+    """The scene-generator ranges a preset changes relative to `train`, as
+    [{property, train: [lo, hi], preset: [lo, hi]}] (copied from `RANGES`)."""
+    if preset not in RANGES:
+        raise ValueError(f"unknown preset {preset!r}")
+    train, ood = RANGES["train"], RANGES[preset]
+    return [
+        {"property": f, "train": list(getattr(train, f)), "preset": list(getattr(ood, f))}
+        for f in train.__dataclass_fields__
+        if getattr(train, f) != getattr(ood, f)
+    ]
+
+
+def active_ood_section(run_dirs: Sequence[Path], engine: str) -> dict[str, Any]:
+    """One `active_section` per run, keyed by the run's preset, in the order given.
+
+    Every directory must exist and name a distinct non-train preset; anything else fails loudly,
+    so a stale or misnamed run cannot be published under the wrong preset.
+    """
+    runs: dict[str, Any] = {}
+    for d in run_dirs:
+        if not d.is_dir():
+            raise FileNotFoundError(f"active-loop run directory not found: {d}")
+        sec = active_section(d, engine)
+        preset = sec.get("preset")
+        if not isinstance(preset, str) or preset == "train":
+            raise ValueError(f"{d}: expected an OOD preset in summary.json, got {preset!r}")
+        if preset in runs:
+            raise ValueError(f"{d}: preset {preset!r} given twice")
+        runs[preset] = {**sec, "shift": preset_shift(preset)}
+    return {"presets": list(runs), "runs": runs}
+
+
 def fit_engine_section(paths: Sequence[Path]) -> dict[str, Any]:
     """Summaries of `scripts/fit_engine.py --json` files (per-scene fits are left out)."""
     runs = []
@@ -1104,6 +1144,7 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
         "m4": m4,
         "active_fitted": active_section(args.active_fitted, "fitted_engine"),
         "active_learned": active_section(args.active_learned, "learned_ensemble"),
+        "active_learned_ood": active_ood_section(args.active_learned_ood, "learned_ensemble"),
     }
     omitted: dict[str, str] = {}
     if args.fit_engine_json:
@@ -1140,6 +1181,15 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
                 "source": [r["source"] for r in v["runs"]],
                 "runs": [{"n_scenes": r["n_scenes"], "seed": r["seed"]} for r in v["runs"]],
             }
+        if sec == "active_learned_ood":
+            runs = [counts_active(r) for r in v["runs"].values()]
+            return {
+                "source": [s for r in runs for s in r["source"]],
+                "runs": {p: r for p, r in zip(v["runs"], runs, strict=True)},
+            }
+        return counts_active(v)
+
+    def counts_active(v: Mapping[str, Any]) -> dict[str, Any]:
         paired = v.get("paired_against")
         return {
             "source": [v["source"]] + ([paired["source"]] if paired else []),
@@ -1198,6 +1248,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--active-learned", type=Path, default=REPO_ROOT / "results/active_learned/run3_ind"
     )
     p.add_argument(
+        "--active-learned-ood",
+        type=Path,
+        action="append",
+        default=None,
+        help="learned active-loop run directory on an OOD preset (repeatable; default: "
+        + ", ".join(OOD_LEARNED_RUNS)
+        + ")",
+    )
+    p.add_argument(
         "--fit-engine-json",
         type=Path,
         action="append",
@@ -1215,6 +1274,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             REPO_ROOT / "results/m4_impulse_eval_a.json",
             REPO_ROOT / "results/m4_impulse_eval_b.json",
         ]
+    if args.active_learned_ood is None:
+        args.active_learned_ood = [REPO_ROOT / d for d in OOD_LEARNED_RUNS]
     return args
 
 
