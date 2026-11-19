@@ -13,7 +13,9 @@ from curio.eval.calibration import (
     error_disagreement_correlation,
     interval_coverage,
     rankdata,
+    reference_coverage,
     spearman,
+    t_half_width,
 )
 
 B, S = 400, 5  # scenes, rollout steps (a middle axis)
@@ -114,3 +116,34 @@ def test_report_and_validation() -> None:
         interval_coverage(mean, std, target, mask[:, :3])
     with pytest.raises(ValueError):
         interval_coverage(mean, std[..., :2], target, mask)
+
+
+def _members(k: int, seed: int = 4) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """K exchangeable members and a target, all i.i.d. N(mu, s^2): a PERFECT K-member ensemble.
+    Returns (member mean, member population std (ddof 0), target, mask)."""
+    rng = np.random.default_rng(seed)
+    mu = rng.normal(0, 50, (B, S, MAX_OBJ, 4))
+    s = rng.uniform(0.5, 20.0, mu.shape)
+    draws = mu + s * rng.normal(size=(k + 1, *mu.shape))
+    mask = np.ones((B, MAX_OBJ), dtype=bool)
+    return draws[:k].mean(0), draws[:k].std(0), draws[k], mask
+
+
+def test_t_quantiles_and_reference() -> None:
+    assert t_half_width(0.9, 4) == pytest.approx(2.1318, abs=1e-3)
+    assert t_half_width(0.95, 1) == pytest.approx(12.706, abs=1e-2)
+    assert reference_coverage(0.9, 5) == pytest.approx(0.75, abs=0.02)
+    with pytest.raises(ValueError):
+        reference_coverage(0.9, 1)
+
+
+def test_small_ensemble_reference_and_t_interval() -> None:
+    mean, std, target, mask = _members(5)
+    cov = interval_coverage(mean, std, target, mask, level=0.9, n_members=5)
+    # A perfect K=5 ensemble under-covers the Gaussian interval, exactly as the reference says.
+    assert cov.reference == pytest.approx(0.75, abs=0.02)
+    assert cov.coverage == pytest.approx(cov.reference, abs=0.01)
+    assert cov.t_coverage == pytest.approx(0.90, abs=0.01)
+    assert interval_coverage(mean, std, target, mask).t_coverage is None
+    text = calibration_report(mean, std, target, mask, n_members=5)
+    assert "perfectly calibrated K=5" in text and "t predictive" in text

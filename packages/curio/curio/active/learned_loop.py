@@ -61,10 +61,13 @@ def run_learned_loop(
     heldout: Sequence[dict[str, np.ndarray]] | None = None,
     n_frames: int = T,
     keep_member_predictions: bool = False,
+    member_log_mass: list[np.ndarray] | None = None,
 ) -> tuple[ActiveRunResult, list[np.ndarray]]:
     """Same as `run_active_loop` (see there). Also returns, per round 0..budget, the members'
     held-out predictions [K, H, F, 6, 8] when `keep_member_predictions` (for calibration;
-    empty list otherwise)."""
+    empty list otherwise). If `member_log_mass` is a list, each round's member log-masses
+    [K, 6] (NaN on padded slots) are appended to it (diagnostics: `ActiveRunResult` only keeps
+    the ensemble mean and the std of mass, not the per-member values)."""
     if budget < 1:
         raise ValueError(f"budget must be >= 1, got {budget}")
     pool_seed, strat_seed = (int(s) for s in rng.integers(0, 2**62, size=2))
@@ -87,6 +90,8 @@ def run_learned_loop(
     def score(belief: LatentBelief) -> tuple:
         est = engine.property_estimate(belief)
         unc = engine.uncertainty(belief)
+        if member_log_mass is not None:
+            member_log_mass.append(np.log(belief.mass))
         err = np.abs(est[mask] - truth[mask]).mean(axis=0)
         rel = float(np.mean(np.abs(est[mask, 0] - truth[mask, 0]) / truth[mask, 0]))
         members = heldout_member_predictions(engine, belief, view, heldout)

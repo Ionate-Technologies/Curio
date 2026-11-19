@@ -4,6 +4,14 @@
         --scenes 60 --budget 10 --strategies random,heuristic,disagreement,info_gain \
         --workers 12 --out results/active_learned/run1 --json
 
+Strategies (curio.active.learned_strategies): `disagreement` and `info_gain` give a never-pushed
+object the generator's prior log-mass variance (the members agree there, so their spread says
+nothing) and use the member spread only for pushed objects; `disagreement_naive` and
+`info_gain_naive` are the original spread-only scores, kept as the negative result (both lost to
+random). `--ig-horizon` applies to `info_gain_naive` only: `info_gain` imagines full-length
+experiments (the loop's n_frames), because its "after" belief extends the untruncated one the
+loop holds. `--dis-horizon` applies to `disagreement_naive` only.
+
 Same testbed protocol as `scripts/run_active.py`: unit (seed s, scene i) = a fresh scene from
 `derive_seed(s, "active_testbed/<preset>", i)`; every strategy in a unit gets the same loop rng
 (`derive_seed(s, "active_loop", i)`: identical candidate pools) and the same held-out
@@ -15,8 +23,12 @@ Metrics per budget (round 0 = prior): `mass_rel` (|m_est - m| / m, ensemble-mean
 `heldout@10` / `heldout@50` (px, ensemble-mean prediction from the pre-impulse state, i.e. from
 the model's own predicted frame 0), `mass_spread` (across-member std of mass, mean over real
 objects). Friction / elasticity are not reported: the learned model has no explicit estimate.
-Calibration of the ensemble (curio.eval.calibration) on held-out experiments at round 0 and at
-the final round of the `random` runs. Writes rows.json, summary.json, summary.txt to --out.
+Calibration of the ensemble (curio.eval.calibration, with the K-member reference coverage and
+the t predictive interval) on held-out experiments at round 0 and at the final round of the
+`random` runs. Log-mass diagnostic, `random` runs, per round: mean across-member std of log-mass
+and mean |log m_est - log m_true| (m_est = ensemble-mean mass), separately for pushed and
+never-pushed objects (is the member spread small where the error is large?). Writes rows.json,
+summary.json, summary.txt to --out.
 """
 
 from __future__ import annotations
@@ -33,10 +45,17 @@ import torch
 
 from curio.active.learned import LatentEnsembleEngine
 from curio.active.learned_loop import run_learned_loop
-from curio.active.learned_strategies import EnsembleDisagreementStrategy, EnsembleInfoGainStrategy
+from curio.active.learned_strategies import (
+    EnsembleDisagreementStrategy,
+    EnsembleInfoGainStrategy,
+    NaiveEnsembleDisagreementStrategy,
+    NaiveEnsembleInfoGainStrategy,
+)
 from curio.active.loop import HELDOUT_HORIZONS, heldout_actions_for, run_experiment
 from curio.active.strategies import HeuristicStrategy, RandomStrategy
 from curio.env.generator import RANGES, generate_scene
+from curio.env.scene import T
+from curio.env.simulate import scene_hidden_array
 from curio.eval.calibration import calibration_report
 from curio.utils.seeding import derive_seed
 
@@ -45,10 +64,18 @@ METRICS: tuple[str, ...] = (
     *(f"heldout@{h}" for h in HELDOUT_HORIZONS),
     "mass_spread",
 )
-NAMES: tuple[str, ...] = ("random", "heuristic", "disagreement", "info_gain")
+NAMES: tuple[str, ...] = (
+    "random",
+    "heuristic",
+    "disagreement",
+    "info_gain",
+    "disagreement_naive",
+    "info_gain_naive",
+)
+DIAG_KEYS: tuple[str, ...] = ("std_pushed", "err_pushed", "std_unpushed", "err_unpushed")
 
 _ENGINE: LatentEnsembleEngine | None = None
-_OPTS: dict[str, int] = {}
+_OPTS: dict[str, Any] = {}
 
 
 def make_strategy(name: str) -> Any:
@@ -57,15 +84,41 @@ def make_strategy(name: str) -> Any:
     if name == "heuristic":
         return HeuristicStrategy()
     if name == "disagreement":
-        return EnsembleDisagreementStrategy(horizon=_OPTS["dis_horizon"])
+        return EnsembleDisagreementStrategy(secondary_weight=_OPTS["dis_secondary"])
     if name == "info_gain":
-        return EnsembleInfoGainStrategy(
-            horizon=_OPTS["ig_horizon"], max_candidates=_OPTS["ig_candidates"]
+        # Full-length imagination: run_learned_loop records T-frame experiments by default.
+        return EnsembleInfoGainStrategy(horizon=T, max_candidates=_OPTS["ig_candidates"])
+    if name == "disagreement_naive":
+        return NaiveEnsembleDisagreementStrategy(horizon=_OPTS["dis_horizon"])
+    if name == "info_gain_naive":
+        return NaiveEnsembleInfoGainStrategy(
+            horizon=_OPTS["ig_horizon"], max_candidates=_OPTS["ig_naive_candidates"]
         )
     raise SystemExit(f"unknown strategy {name!r}; choose from {NAMES}")
 
 
-def _init(members: list[str], opts: dict[str, int], threads: int) -> None:
+def logmass_diagnostic(
+    log_mass: list[np.ndarray], actions: np.ndarray, mask: np.ndarray, true_mass: np.ndarray
+) -> list[dict[str, float]]:
+    """Per round: sums (and counts) over real objects of the across-member std of log-mass and
+    of |log m_est - log m_true| (m_est = ensemble-mean mass, the reported estimate), split into
+    objects pushed before that round and never-pushed ones. Sums, so units pool exactly."""
+    out = []
+    for r, lm in enumerate(log_mass):
+        pushed = np.zeros(mask.size, dtype=bool)
+        pushed[actions[:r, 0].astype(np.int64)] = True
+        std = lm.std(axis=0)
+        err = np.abs(np.log(np.exp(lm).mean(axis=0)) - np.log(true_mass))
+        cell: dict[str, float] = {}
+        for tag, sel in (("pushed", mask & pushed), ("unpushed", mask & ~pushed)):
+            cell[f"std_{tag}"] = float(std[sel].sum())
+            cell[f"err_{tag}"] = float(err[sel].sum())
+            cell[f"n_{tag}"] = float(sel.sum())
+        out.append(cell)
+    return out
+
+
+def _init(members: list[str], opts: dict[str, Any], threads: int) -> None:
     global _ENGINE
     torch.set_num_threads(threads)
     _ENGINE = LatentEnsembleEngine.from_checkpoints(members)
@@ -82,8 +135,10 @@ def run_unit(job: tuple[int, int, str, int, tuple[str, ...], int, int]) -> dict[
     ]
     rows: list[dict[str, Any]] = []
     calib: dict[str, Any] = {}
+    diag: list[dict[str, float]] = []
     f = max(HELDOUT_HORIZONS) + 1
     for name in strategies:
+        log_mass: list[np.ndarray] | None = [] if name == "random" else None
         t0 = time.perf_counter()
         res, kept = run_learned_loop(
             scene,
@@ -94,8 +149,12 @@ def run_unit(job: tuple[int, int, str, int, tuple[str, ...], int, int]) -> dict[
             n_candidates=n_cand,
             heldout=heldout,
             keep_member_predictions=(name == "random"),
+            member_log_mass=log_mass,
         )
         secs = time.perf_counter() - t0
+        if log_mass:
+            true_mass = scene_hidden_array(scene)[:, 0]  # scoring only, after the loop
+            diag = logmass_diagnostic(log_mass, res.actions, res.mask, true_mass)
         if kept:
             target = np.stack([np.asarray(h["obs"][1:f, :, :4]) for h in heldout])
             for rd in (0, budget):
@@ -118,7 +177,34 @@ def run_unit(job: tuple[int, int, str, int, tuple[str, ...], int, int]) -> dict[
                 a = res.actions[r - 1]
                 row.update(object_id=int(a[0]), angle=float(a[1]), magnitude=float(a[2]))
             rows.append(row)
-    return {"rows": rows, "calib": calib}
+    return {"rows": rows, "calib": calib, "diag": diag}
+
+
+def pool_diagnostic(parts: list[list[dict[str, float]]], budget: int) -> list[dict[str, float]]:
+    """Per round, pooled over units and objects: mean std / error for pushed and unpushed."""
+    out = []
+    for r in range(budget + 1):
+        tot = {k: sum(p[r][k] for p in parts) for k in parts[0][r]}
+        cell: dict[str, float] = {"round": r}
+        for key in DIAG_KEYS:
+            n = tot["n_" + key.split("_")[1]]
+            cell[key] = tot[key] / n if n else float("nan")
+        cell["n_pushed"], cell["n_unpushed"] = tot["n_pushed"], tot["n_unpushed"]
+        out.append(cell)
+    return out
+
+
+def format_diagnostic(rows: list[dict[str, float]]) -> str:
+    lines = [
+        "B   " + "".join(f"{k:>14}" for k in DIAG_KEYS) + f"{'n_pushed':>10}{'n_unpushed':>11}"
+    ]
+    for c in rows:
+        lines.append(
+            f"{int(c['round']):<4}"
+            + "".join(f"{c[k]:>14.4f}" for k in DIAG_KEYS)
+            + f"{int(c['n_pushed']):>10}{int(c['n_unpushed']):>11}"
+        )
+    return "\n".join(lines)
 
 
 def _ci(x: np.ndarray) -> tuple[float, float]:
@@ -190,9 +276,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--threads", type=int, default=1, help="torch threads per worker")
     p.add_argument("--n-candidates", type=int, default=64)
     p.add_argument("--n-heldout", type=int, default=6)
-    p.add_argument("--dis-horizon", type=int, default=30)
-    p.add_argument("--ig-horizon", type=int, default=40)
-    p.add_argument("--ig-candidates", type=int, default=32)
+    p.add_argument(
+        "--dis-secondary",
+        type=float,
+        default=0.1,
+        help="disagreement: weight of the early-frame outcome-disagreement term",
+    )
+    p.add_argument("--dis-horizon", type=int, default=30, help="disagreement_naive only")
+    p.add_argument("--ig-horizon", type=int, default=40, help="info_gain_naive only")
+    p.add_argument(
+        "--ig-candidates",
+        type=int,
+        default=16,
+        help="info_gain: candidates scored per round (full-length imagination is costly)",
+    )
+    p.add_argument(
+        "--ig-naive-candidates", type=int, default=32, help="info_gain_naive: candidates scored"
+    )
     p.add_argument("--out", type=Path, default=Path("results/active_learned/run1"))
     p.add_argument("--json", action="store_true", help="also print summary.json to stdout")
     return p.parse_args(argv)
@@ -206,9 +306,11 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"unknown strategy {s!r}; choose from {NAMES}")
     members = [m.strip() for m in args.members.split(",") if m.strip()]
     opts = {
+        "dis_secondary": args.dis_secondary,
         "dis_horizon": args.dis_horizon,
         "ig_horizon": args.ig_horizon,
         "ig_candidates": args.ig_candidates,
+        "ig_naive_candidates": args.ig_naive_candidates,
     }
     seeds = [int(s) for s in args.seeds.split(",")]
     jobs = [
@@ -239,7 +341,9 @@ def main(argv: list[str] | None = None) -> None:
         if parts:
             mean, std, tgt = (np.concatenate([p[i] for p in parts]) for i in range(3))
             mask = np.concatenate([np.repeat(p[3][None], p[0].shape[0], 0) for p in parts])
-            calib_txt[rd] = calibration_report(mean, std, tgt, mask)
+            calib_txt[rd] = calibration_report(mean, std, tgt, mask, n_members=len(members))
+    diag_parts = [o["diag"] for o in outs if o["diag"]]
+    diag = pool_diagnostic(diag_parts, args.budget) if diag_parts else []
     meta = {
         "args": {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
         "members": members,
@@ -247,7 +351,12 @@ def main(argv: list[str] | None = None) -> None:
         "seconds_per_run": secs,
         "n_units": len(jobs),
     }
-    payload = {"meta": meta, "summary": summary, "calibration": calib_txt}
+    payload = {
+        "meta": meta,
+        "summary": summary,
+        "calibration": calib_txt,
+        "logmass_diagnostic_random": diag,
+    }
     (args.out / "summary.json").write_text(json.dumps(payload, indent=1))
     title = (
         f"active loop, learned ensemble K={len(members)}, preset {args.preset}, {args.scenes} "
@@ -259,6 +368,12 @@ def main(argv: list[str] | None = None) -> None:
     for rd, txt in calib_txt.items():
         text += f"\n\n== ensemble calibration on held-out frames 1-50, random runs, round {rd} ==\n"
         text += txt
+    if diag:
+        text += (
+            "\n\n== log-mass diagnostic, random runs: mean across-member std vs mean"
+            " |log m_est - log m_true|, pushed / never-pushed objects ==\n"
+        )
+        text += format_diagnostic(diag)
     (args.out / "summary.txt").write_text(text)
     print(text)
     if args.json:

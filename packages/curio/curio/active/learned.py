@@ -20,10 +20,17 @@ What this engine can and cannot say:
 
 Everything runs under `torch.no_grad()`; candidate scoring is batched (`predict_batch`: one
 rollout per member over all candidates at once).
+
+What the across-member spread is NOT: a posterior. Each member is a point-estimate regressor,
+so on an object that was never pushed every member reads the same population-average mass off
+its learned prior z, and the spread there is ~0 exactly where the uncertainty is largest. The
+strategies therefore use `prior_logmass_var` (the variance of log-mass under the scene
+generator) for unpushed objects and the member spread only for pushed ones (`n_pushes`).
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -32,8 +39,45 @@ import numpy as np
 import torch
 
 from curio.active.engines import EXPERIMENT_KEYS, Experiment
+from curio.env.generator import RANGES
 from curio.env.scene import MAX_OBJ
 from curio.models.latent_dynamics import LatentDynamics
+
+
+def prior_logmass_variance(preset: str = "train") -> float:
+    """Variance of log(mass) under the scene generator's mass distribution for `preset`.
+
+    `curio.env.generator.generate_scene` draws mass uniformly (linear, not log-uniform) on
+    `RANGES[preset].mass`; for m ~ U(a, b) the moments of log m are closed form:
+    E[log m] = [x log x - x]_a^b / (b - a), E[log^2 m] = [x (log^2 x - 2 log x + 2)]_a^b / (b - a).
+    Train (0.5, 2.0): 0.1459 (std 0.382).
+    """
+    a, b = (float(v) for v in RANGES[preset].mass)
+    if not 0.0 < a < b:
+        raise ValueError(f"mass range must satisfy 0 < lo < hi, got {(a, b)}")
+
+    def first(x: float) -> float:
+        return x * math.log(x) - x
+
+    def second(x: float) -> float:
+        lx = math.log(x)
+        return x * (lx * lx - 2.0 * lx + 2.0)
+
+    m1 = (first(b) - first(a)) / (b - a)
+    m2 = (second(b) - second(a)) / (b - a)
+    return m2 - m1 * m1
+
+
+PRIOR_LOGMASS_VAR: float = prior_logmass_variance("train")
+"""Var[log m] of the train generator (~0.146): the "never pushed" uncertainty of one mass."""
+
+
+def n_pushes(belief: LatentBelief) -> np.ndarray:
+    """[MAX_OBJ] int: how many of the belief's experiments pushed each object slot."""
+    out = np.zeros(MAX_OBJ, dtype=np.int64)
+    for e in belief.experiments:
+        out[int(np.asarray(e["action"])[0])] += 1
+    return out
 
 
 @dataclass(frozen=True)
@@ -68,21 +112,48 @@ class LatentEnsembleEngine:
 
     Members must have an impulse head (`impulse_head=True`): predicting a candidate from the
     pre-impulse state needs a believed mass. All members are put in eval mode.
+
+    `prior_logmass_var` is the log-mass variance assigned to a never-pushed object. It is prior
+    knowledge of the mass RANGE handed to the agent (the generator's train range), not learned.
+    The fitted-engine strategies get the same knowledge: their spreads are normalised by the
+    train-range std (`curio.active.engines.PRIOR_STD`), clipped to the train mass range, and
+    they fall back to the train prior mean (`curio.models.fitted_engine.PRIOR_MEAN`); only
+    their search bounds (`fitted_engine.BOUNDS`, mass 0.3-6) are wider than the train range.
+    `noise_floor` is the smallest log-mass variance a pushed object is credited with, so members
+    agreeing on a self-generated outcome cannot manufacture information gain.
     """
 
     name: str = "latent_ensemble"
 
-    def __init__(self, members: Sequence[LatentDynamics]) -> None:
+    def __init__(
+        self,
+        members: Sequence[LatentDynamics],
+        prior_logmass_var: float = PRIOR_LOGMASS_VAR,
+        noise_floor: float = 1e-4,
+    ) -> None:
         if len(members) < 1:
             raise ValueError("need at least one member")
-        for m in members:
+        if not prior_logmass_var > 0:
+            raise ValueError(f"prior_logmass_var must be > 0, got {prior_logmass_var}")
+        if not 0 <= noise_floor < prior_logmass_var:
+            raise ValueError(f"noise_floor must be in [0, prior_logmass_var), got {noise_floor}")
+        for i, m in enumerate(members):
             if not getattr(m, "impulse_head", False):
                 raise ValueError("every member needs impulse_head=True")
+            head = m.inv_mass_head
+            if not (torch.any(head.weight != 0) or torch.any(head.bias != 0)):
+                # Zero init is the head's untrained state: mass 1.0 for every object, whatever z.
+                raise ValueError(
+                    f"member {i}: inv_mass_head weight and bias are all zero (untrained impulse "
+                    "head; it predicts mass 1.0 for everything)"
+                )
             m.eval()
         self.members = list(members)
+        self.prior_logmass_var = float(prior_logmass_var)
+        self.noise_floor = float(noise_floor)
 
     @classmethod
-    def from_checkpoints(cls, paths: Sequence[str | Path]) -> LatentEnsembleEngine:
+    def from_checkpoints(cls, paths: Sequence[str | Path], **kwargs: float) -> LatentEnsembleEngine:
         """Load members from `curio.train.trainer` checkpoints (one per member)."""
         from curio.train.trainer import load_checkpoint
 
@@ -92,7 +163,10 @@ class LatentEnsembleEngine:
             if not isinstance(model, LatentDynamics):
                 raise ValueError(f"{p}: not a LatentDynamics checkpoint")
             models.append(model)
-        return cls(models)
+        try:
+            return cls(models, **kwargs)
+        except ValueError as e:
+            raise ValueError(f"{e} (checkpoints: {list(map(str, paths))})") from e
 
     @property
     def k(self) -> int:
@@ -232,19 +306,30 @@ class LatentEnsembleEngine:
         static_mask: np.ndarray,
         imagined_obs: np.ndarray,
         actions: np.ndarray,
-        horizon: int,
+        horizon: int | None = None,
     ) -> np.ndarray:
         """log-mass [K_enc, N, 6] each member j would believe after the belief's experiments
-        PLUS imagined experiment n (`imagined_obs` [N, horizon, 6, 8], `actions` [N, 3]).
+        PLUS imagined experiment n (`imagined_obs` [N, F, 6, 8], `actions` [N, 3]).
 
-        All experiments are truncated to their first `horizon` frames so past and imagined
-        ones share one tensor (the encoder needs a common T); `log_mass_now` uses the same
-        truncation, so "before" and "after" are measured identically. One encoder call per
-        member, batch N.
+        `horizon=None` (what `EnsembleInfoGainStrategy` uses): nothing is truncated, so the
+        "after" belief extends the belief the loop actually holds; the imagined experiments must
+        then have as many frames as the stored ones (the encoder needs a common T) or this
+        raises. An int truncates every experiment to its first `horizon` frames (the naive
+        strategy's behaviour, which compares against `log_mass_now(belief, horizon)`).
+        One encoder call per member, batch N.
         """
         n = imagined_obs.shape[0]
         mask = belief.mask
         past = belief.experiments
+        if horizon is None:
+            horizon = imagined_obs.shape[1]
+            lengths = {np.asarray(e["obs"]).shape[0] for e in past}
+            if lengths and lengths != {horizon}:
+                raise ValueError(
+                    f"imagined experiments have {horizon} frames but the stored ones have "
+                    f"{sorted(lengths)}; imagine full-length experiments (set the strategy "
+                    "horizon to the loop's n_frames)"
+                )
         img = _t(imagined_obs[:, :horizon])[:, None]  # [N, 1, H, 6, 8]
         img_a = _t(actions)[:, None]
         if past:
@@ -264,10 +349,13 @@ class LatentEnsembleEngine:
         return np.stack(out)
 
     @torch.no_grad()
-    def log_mass_now(self, belief: LatentBelief, horizon: int) -> np.ndarray:
-        """log-mass [K, 6] of the belief, re-encoded with experiments truncated to `horizon`
-        frames (the prior's own masses when there is no experiment yet)."""
-        if not belief.experiments:
+    def log_mass_now(self, belief: LatentBelief, horizon: int | None = None) -> np.ndarray:
+        """log-mass [K, 6] of the belief (0 on padded slots).
+
+        `horizon=None`: the belief's own masses, i.e. what the loop holds. An int re-encodes
+        with every experiment truncated to `horizon` frames (kept only for the naive info-gain
+        strategy, whose "before" must match its truncated "after")."""
+        if horizon is None or not belief.experiments:
             return np.log(np.where(belief.mask[None], belief.mass, 1.0))
         exps = [{**e, "obs": e["obs"][:horizon]} for e in belief.experiments]
         pre = _t(exps[0]["obs"][0])[None]
