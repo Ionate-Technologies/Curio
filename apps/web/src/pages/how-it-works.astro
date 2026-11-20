@@ -15,7 +15,7 @@ import LineChart from "../components/charts/LineChart.astro";
 import type { ChartSeries } from "../components/charts/scale";
 import { formatNumber, lookup, lookupNumber } from "../lib/results";
 import { href } from "../lib/site";
-import { STRATEGY_NAME } from "../lib/strategies";
+import { STRATEGY_NAME, STRATEGY_STYLE } from "../lib/strategies";
 
 // --- Small typed helpers ------------------------------------------------------------------------
 
@@ -54,16 +54,6 @@ function last<T>(xs: readonly T[], what: string): T {
   const x = xs[xs.length - 1];
   if (x === undefined) throw new Error(`how-it-works: ${what} is empty`);
   return x;
-}
-/** Paired difference against the heuristic at the final budget (strategy minus heuristic). */
-function vsHeuristicFinal(run: string, strategy: string): { diff: number; ci: number; budget: number } {
-  const key = `${run}.paired_against.heuristic.${strategy}.mass_rel`;
-  const n = arr(key).length;
-  return {
-    diff: lookupNumber(`${key}.${n - 1}.diff`),
-    ci: lookupNumber(`${key}.${n - 1}.diff_ci`),
-    budget: lookupNumber(`${key}.${n - 1}.budget`),
-  };
 }
 function guard(ok: boolean, claim: string): void {
   if (!ok) throw new Error(`how-it-works: results.json no longer supports the sentence "${claim}"; rewrite it.`);
@@ -106,106 +96,160 @@ const ihNever = lookupNumber(`${ihMax.key}.impulse.mass.not.rel_median`);
 const ihScenes = lookupNumber("provenance.sections.m4.n_scenes_per_split.multi_test_id");
 guard(ihNever > 2 * ihPushed, "never-pushed objects are estimated much worse than pushed ones");
 
-const trainMassLo = lookupNumber("m4.ood_mass.train_mass_range.0");
-const trainMassHi = lookupNumber("m4.ood_mass.train_mass_range.1");
-const oodMassLo = lookupNumber("m4.ood_mass.ood_mass_range.0");
-const oodMassHi = lookupNumber("m4.ood_mass.ood_mass_range.1");
+// --- Choosing experiments (Milestone 5): the full-size comparison --------------------------------
 
-// --- Choosing experiments (Milestone 5) ------------------------------------------------------------
+/** The comparison at the planned size: one run on the training range and one on each of four
+ * shifted kinds of scene, six strategies each. It replaces the smaller earlier runs, so every
+ * finding below is read from it. */
+const FULL = "active_learned_full";
+const presets = arr(`${FULL}.presets`).map((p) => String(p));
+const runKey = (preset: string): string => {
+  if (!presets.includes(preset)) throw new Error(`how-it-works: no ${preset} run in ${FULL}`);
+  return `${FULL}.runs.${preset}`;
+};
+const SHIFTS = ["ood_mass", "ood_friction", "ood_elasticity", "ood_objects"] as const;
+const TRAIN = runKey("train");
+guard(presets.length === 1 + SHIFTS.length && SHIFTS.every((p) => presets.includes(p)), "five kinds of scene: the training range and four shifts");
 
-const AL = "active_learned";
-const nScenes = lookupNumber(`${AL}.n_scenes`);
-const nSeeds = arr(`${AL}.seeds`).length;
-const nMembers = arr(`${AL}.members`).length;
-const nCandidates = lookupNumber(`${AL}.settings.n_candidates`);
-const budget = lookupNumber(`${AL}.budget`);
+const nScenes = lookupNumber(`${TRAIN}.n_scenes`);
+const nSeeds = arr(`${TRAIN}.seeds`).length;
+const nUnits = lookupNumber(`${TRAIN}.n_units`);
+const nMembers = arr(`${TRAIN}.members`).length;
+const nCandidates = lookupNumber(`${TRAIN}.settings.n_candidates`);
+const budget = lookupNumber(`${TRAIN}.budget`);
+guard(
+  presets.every(
+    (p) =>
+      lookupNumber(`${runKey(p)}.n_scenes`) === nScenes &&
+      arr(`${runKey(p)}.seeds`).length === nSeeds &&
+      lookupNumber(`${runKey(p)}.budget`) === budget,
+  ),
+  "every kind of scene ran at the same size and budget",
+);
+const nStrategies = arr(`${TRAIN}.strategies`).length;
 
 const LABEL: Record<string, string> = { ...STRATEGY_NAME };
-const shown = ["random", "heuristic", "info_gain", "info_gain_naive"] as const;
-const curves = Object.fromEntries(shown.map((s) => [s, curve(AL, s)])) as Record<(typeof shown)[number], CurvePoint[]>;
-const prior = curves.random[0]?.mean;
-if (prior === undefined) throw new Error("how-it-works: empty random curve");
+/** Strategies that choose (everything but the random control). */
+const CHOOSERS = ["heuristic", "disagreement", "info_gain", "disagreement_learned", "info_gain_learned"] as const;
+/** Both versions of information gain: with the hand-given prior, and with the learned uncertainty. */
+const IG = ["info_gain", "info_gain_learned"] as const;
+/** (learned-uncertainty version, the same score with the hand-given prior). */
+const LEARNED_PAIRS = [
+  ["info_gain_learned", "info_gain"],
+  ["disagreement_learned", "disagreement"],
+] as const;
+guard(
+  presets.every((p) => CHOOSERS.every((s) => arr(`${runKey(p)}.strategies`).includes(s))),
+  "every run has random plus the five choosing strategies",
+);
 
-const chartSeries: ChartSeries[] = shown.map((s, k) => ({
-  label: LABEL[s] ?? s,
-  style: k,
-  muted: s === "info_gain_naive",
-  points: curves[s].map((p) => ({ x: p.budget, y: p.mean, lo: p.mean - p.ci, hi: p.mean + p.ci })),
-}));
-
-/** A few pushes in: the budget at which the claim is easiest to see, fixed in advance. */
-const EARLY = 3;
-const early = (s: (typeof shown)[number]): CurvePoint => {
-  const p = curves[s].find((c) => c.budget === EARLY);
-  if (!p) throw new Error(`how-it-works: no budget ${EARLY} for ${s}`);
+type Verdict = "better" | "worse" | "tie";
+/** Clearly better or worse only when the paired 95% interval excludes zero. */
+const verdict = (diff: number, ci: number): Verdict => (diff + ci < 0 ? "better" : diff - ci > 0 ? "worse" : "tie");
+const at = (run: string, s: string, b: number): CurvePoint => {
+  const p = curve(run, s).find((c) => c.budget === b);
+  if (!p) throw new Error(`how-it-works: no budget ${b} for ${s} in ${run}`);
   return p;
 };
-const final = (s: (typeof shown)[number]): CurvePoint => last(curves[s], `${s} curve`);
-
-guard(Math.abs(early("heuristic").mean - early("info_gain").mean) < 0.02, "the rule reaches about the same error after a few pushes too");
-
-/** Clearly better than random (paired 95% interval below zero) at some budget up to 5. */
-const beatsRandomEarly = (run: string, s: string): boolean =>
-  curve(run, s).some((p) => p.budget >= 1 && p.budget <= 5 && p.diff !== null && p.diffCi !== null && p.diff + p.diffCi < 0);
-/** Clearly worse than random at the final budget. */
-const worseThanRandomAtEnd = (run: string, s: string): boolean => {
-  const p = last(curve(run, s), `${run} ${s}`);
-  return p.diff !== null && p.diffCi !== null && p.diff - p.diffCi > 0;
+/** Paired verdict against random (the run's own reference) at budget b. */
+const vsRandomAt = (run: string, s: string, b: number): Verdict => {
+  const p = at(run, s, b);
+  if (p.diff === null || p.diffCi === null) throw new Error(`how-it-works: no paired difference for ${s} in ${run}`);
+  return verdict(p.diff, p.diffCi);
 };
+/** Paired difference against `ref` at the final budget (strategy minus ref). */
+function pairedFinal(run: string, ref: string, s: string): { diff: number; ci: number; v: Verdict } {
+  const key = `${run}.paired_against.${ref}.${s}.mass_rel`;
+  const n = arr(key).length;
+  if (lookupNumber(`${key}.${n - 1}.budget`) !== budget) throw new Error(`how-it-works: ${key} does not end at the budget`);
+  const diff = lookupNumber(`${key}.${n - 1}.diff`);
+  const ci = lookupNumber(`${key}.${n - 1}.diff_ci`);
+  return { diff, ci, v: verdict(diff, ci) };
+}
+const finalMean = (run: string, s: string): number => last(curve(run, s), `${run} ${s}`).mean;
 
-guard(
-  ["heuristic", "info_gain", "disagreement"].every((s) => beatsRandomEarly(AL, s)),
-  "choosing beats random on the training kind of scene",
-);
-guard(
-  ["info_gain_naive", "disagreement_naive"].every((s) => worseThanRandomAtEnd(AL, s)),
-  "the original spread-only scores end worse than random",
-);
-const igVsHeur = vsHeuristicFinal(AL, "info_gain");
-guard(igVsHeur.diff < 0 && Math.abs(igVsHeur.diff) < 0.5 * final("heuristic").mean, "information gain ends slightly ahead of the simple rule");
+/** The intermediate budget the findings quote, fixed in advance (the same one Results uses). */
+const MID = 4;
 
-const OOD = "active_learned_ood";
-const oodPresets = arr(`${OOD}.presets`).map((p) => String(p));
-const oodRun = (p: string) => `${OOD}.runs.${p}`;
+// The chart: the training range, with the control, the rule and both versions of information gain.
+const shown = ["random", "heuristic", "info_gain", "info_gain_learned"] as const;
+const chartSeries: ChartSeries[] = shown.map((s) => ({
+  label: LABEL[s] ?? s,
+  style: STRATEGY_STYLE[s] ?? 0,
+  points: curve(TRAIN, s).map((p) => ({ x: p.budget, y: p.mean, lo: p.mean - p.ci, hi: p.mean + p.ci })),
+}));
+const prior = curve(TRAIN, "random")[0]?.mean;
+if (prior === undefined) throw new Error("how-it-works: empty random curve");
+
+// Finding 1: choosing beats random.
 guard(
-  oodPresets.length === 4 && oodPresets.every((p) => ["heuristic", "info_gain"].every((s) => beatsRandomEarly(oodRun(p), s))),
-  "choosing beats random early on all four shifted presets",
+  presets.every((p) => CHOOSERS.every((s) => vsRandomAt(runKey(p), s, MID) === "better")),
+  `after ${MID} pushes every choosing strategy beats random on all five kinds of scene`,
 );
-if (!oodPresets.includes("ood_mass")) throw new Error("how-it-works: no ood_mass run in results.json");
-const heavy = oodRun("ood_mass");
-const heavyFinal = ["random", "heuristic", "info_gain", "disagreement"].map((s) => last(curve(heavy, s), `ood_mass ${s}`).mean);
-const heavyLo = Math.min(...heavyFinal);
-const heavyHi = Math.max(...heavyFinal);
-const heavyNaive = ["info_gain_naive", "disagreement_naive"].map((s) => last(curve(heavy, s), `ood_mass ${s}`).mean);
-guard(heavyNaive.every((m) => m > heavyHi), "on heavier objects the original scores end further off still");
+const RANDOM_HOLDS = ["train", "ood_friction", "ood_elasticity", "ood_objects"] as const;
+guard(
+  RANDOM_HOLDS.every((p) => IG.every((s) => vsRandomAt(runKey(p), s, budget) === "better")),
+  "information gain is still ahead of random after the last push in the training range and under three shifts",
+);
+const heavy = runKey("ood_mass");
+guard(
+  CHOOSERS.filter((s) => s !== "heuristic").every((s) => vsRandomAt(heavy, s, budget) === "worse"),
+  "on heavier objects the learned scores end slightly worse than random",
+);
+
+// Finding 2: information gain against the simple rule.
+const IG_WINS = ["train", "ood_friction", "ood_objects"] as const;
+guard(
+  IG_WINS.every((p) => IG.every((s) => pairedFinal(runKey(p), "heuristic", s).v === "better")),
+  "both versions of information gain end ahead of the rule in the training range, with higher friction and with more objects",
+);
+const igLead = Math.max(...IG_WINS.flatMap((p) => IG.map((s) => -pairedFinal(runKey(p), "heuristic", s).diff)));
+guard(igLead < 0.01, "the lead over the rule is under one percentage point");
+const bouncy = runKey("ood_elasticity");
+guard(
+  pairedFinal(bouncy, "heuristic", "info_gain").v === "tie" && pairedFinal(bouncy, "heuristic", "info_gain_learned").v === "worse",
+  "on bouncier objects information gain ties the rule (prior) or is slightly behind it (learned uncertainty)",
+);
+guard(IG.every((s) => pairedFinal(heavy, "heuristic", s).v === "worse"), "on heavier objects the rule beats information gain");
+
+// Finding 3: heavier objects.
+const heavyShift = runKey("ood_mass") + ".shift.0";
+if (lookup(`${heavyShift}.property`) !== "mass") throw new Error("how-it-works: ood_mass run does not shift mass");
+const trainMassLo = lookupNumber(`${heavyShift}.train.0`);
+const trainMassHi = lookupNumber(`${heavyShift}.train.1`);
+const oodMassLo = lookupNumber(`${heavyShift}.preset.0`);
+const oodMassHi = lookupNumber(`${heavyShift}.preset.1`);
+const heavyAll = ["random", ...CHOOSERS].map((s) => ({ s, mean: finalMean(heavy, s) }));
+const heavyLo = Math.min(...heavyAll.map((x) => x.mean));
+const heavyHi = Math.max(...heavyAll.map((x) => x.mean));
 guard(heavyLo > 0.25, "on heavier objects every strategy stays far from the true masses");
+guard(heavyAll.every((x) => x.s === "heuristic" || x.mean > finalMean(heavy, "heuristic")), "on heavier objects the rule ends lowest");
+
+// Finding 4: the learned uncertainty in place of the hand-given prior.
+const learnedVsPrior = presets.flatMap((p) => LEARNED_PAIRS.map(([s, ref]) => pairedFinal(runKey(p), ref, s)));
+const learnedVsPriorMax = Math.max(...learnedVsPrior.map((d) => Math.abs(d.diff)));
+guard(learnedVsPriorMax < 0.005, "the learned-uncertainty versions end within half a percentage point of the prior versions");
 guard(
-  ["info_gain", "disagreement"].every((st) => {
-    const d = vsHeuristicFinal(heavy, st);
-    return d.diff - d.ci > 0;
-  }),
-  "on heavier objects the learned scores lose to the simple rule",
+  learnedVsPrior.some((d) => d.v === "better") && learnedVsPrior.some((d) => d.v === "worse"),
+  "the learned-uncertainty versions are slightly ahead on some kinds of scene and slightly behind on others",
 );
-const vsRule = (p: string, s: string): "ahead" | "behind" | "tie" => {
-  if (!oodPresets.includes(p)) throw new Error(`how-it-works: no ${p} run in results.json`);
-  const d = vsHeuristicFinal(oodRun(p), s);
-  return d.diff + d.ci < 0 ? "ahead" : d.diff - d.ci > 0 ? "behind" : "tie";
-};
 guard(
-  vsRule("ood_friction", "info_gain") === "ahead" && vsRule("ood_objects", "info_gain") === "ahead",
-  "information gain keeps a small lead over the rule on higher friction and more objects",
+  pairedFinal(heavy, "info_gain", "info_gain_learned").v === "worse" &&
+    pairedFinal(bouncy, "info_gain", "info_gain_learned").v === "worse",
+  "learned-uncertainty information gain is slightly behind the prior version on heavier and bouncier objects",
 );
-guard(vsRule("ood_elasticity", "info_gain") === "tie", "information gain ties the rule on bouncier objects");
-guard(vsRule("ood_elasticity", "disagreement") === "behind", "disagreement loses to the rule on bouncier objects");
-guard(
-  ["info_gain", "disagreement"].every((s) => worseThanRandomAtEnd(heavy, s)),
-  "on heavier objects both learned scores end slightly worse than random",
-);
-const earlyIg = curve(AL, "info_gain").find((p) => p.budget === 3);
-guard(
-  earlyIg !== undefined && earlyIg.diff !== null && earlyIg.diffCi !== null && earlyIg.diff + earlyIg.diffCi < 0,
-  "after 3 pushes information gain is clearly ahead of random, scene by scene",
-);
+const LC = "logmass_check";
+const lcCriteria = arr(`${LC}.criteria`).map((_, i) => ({
+  name: String(lookup(`${LC}.criteria.${i}.name`)),
+  pass: lookup(`${LC}.criteria.${i}.pass`) === true,
+}));
+const lcFailed = lcCriteria.filter((c) => !c.pass);
+guard(lookup(`${LC}.accepted`) === false && lcFailed.length === 1, "the check of the learned uncertainty failed exactly one criterion");
+guard(lcFailed[0]?.name.includes("lookup") === true, "the failed criterion is the comparison with the push-count lookup table");
+guard(lookupNumber(`${LC}.nll_head`) > lookupNumber(`${LC}.nll_lookup`), "the lookup table scores better than the learned uncertainty");
+const lcNeverCov90 = lookupNumber(`${LC}.strata.c0.cov90`);
+guard(Math.abs(lcNeverCov90 - 0.9) < 0.05, "for never-pushed objects its 90% ranges contain the truth about as often as they should");
+
 guard(lookup(`${ihMax.key}.probe.passes_mass_gate`) === true, "Milestone 4 passes its gate at the largest budget");
 guard(lookup(`${modelKey("fitted_engine")}`) === null, "the fitted engine is not yet scored in the prediction tables");
 
@@ -653,6 +697,11 @@ const MILESTONES = [
           <a href={href("/log/05-why-disagreement-ignored-unpushed-objects/")}>research log</a> tells the
           story, and <a href={href("/experiment/")}>Watch Curio experiment</a> shows it round by round.
         </p>
+        <p>
+          The newest versions of the two scores drop that handed-over range. Each copy of the model also
+          learned to say how unsure it is about each object's mass, and the scores use that instead. The
+          next section says whether that made a difference.
+        </p>
       </aside>
     </div>
 
@@ -661,77 +710,91 @@ const MILESTONES = [
       <p class="hiw-num">8</p>
       <h2 id="found">What did we find?</h2>
       <p>
-        <strong>The claim is under test, not established.</strong> The comparison ran on {int(nScenes)} new
-        scenes, {int(nSeeds)} times each with different candidate pushes, with every strategy given the same
-        scenes and candidates. The chart shows the average (mean) <Term id="relative-error">relative mass
+        <strong>The claim is under test, not established.</strong> The comparison ran at the size planned
+        from the start: {int(nScenes)} new scenes, {int(nSeeds)} times each with different candidate pushes,
+        so {int(nUnits)} <Term id="paired">paired</Term> runs per kind of scene, with every strategy given the
+        same scenes and candidates. It ran on five kinds of scene: the training range, and four shifted kinds
+        with heavier objects, higher friction, bouncier objects or more objects per scene (see
+        <Term id="ood">out of distribution</Term>). In all, {int(nStrategies)} strategies took part: the four
+        above, plus newer versions of the two learned scores that use the model's own uncertainty instead of the
+        handed-over range of masses.
+      </p>
+      <p>
+        The chart shows the training range: the average (mean) <Term id="relative-error">relative mass
         error</Term> after each number of experiments. Lower is better. It is an average over all objects,
-        so it is a different measure from the typical (median) miss in section 5. The faint line is the
-        first, flawed version of information gain, described in the box above; it is not a fifth strategy.
-        Ensemble disagreement is left off to keep the chart readable; its curve is on Results.
+        so it is a different measure from the typical (median) miss in section 5. A difference below counts
+        only when its 95% <Term id="confidence-interval">confidence interval</Term>, taken scene by scene,
+        leaves out zero.
       </p>
     </section>
 
     <div class="hiw-chart">
       <LineChart
         id="hiw-mass"
-        title="Mass error after each experiment, scenes of the training kind"
-        desc="Average relative mass error against the number of experiments run, for random choice, the simple rule, information gain and the original spread-only information gain, with 95% confidence bands."
+        title="Mass error after each experiment, training range"
+        desc="Average relative mass error against the number of experiments run, on scenes of the training kind, for random choice, the simple rule, and information gain with the handed-over range and with the learned uncertainty, with 95% confidence bands."
         series={chartSeries}
         xLabel="Experiments run on the scene"
         yLabel="Mass error (fraction of true mass)"
         yPercent
         yMin={0}
         valueDigits={1}
-        mutedLabel="Original version:"
       >
         Shaded bands are 95% <a href={href("/glossary/#confidence-interval")}>confidence intervals</a>. At 0
-        experiments every strategy has the same prior guess. Full curves for every strategy are on
-        <a href={href("/results/#active-learned")}>Results</a>.
+        experiments every strategy has the same prior guess. Curves for every strategy and every kind of
+        scene are on <a href={href("/results/#active-full")}>Results</a>.
       </LineChart>
     </div>
 
     <div class="prose hiw-after">
       <ul class="hiw-findings">
         <li>
-          <strong>Choosing beats random.</strong> Before any push the average mass error is {pct(prior)}.
-          After {EARLY} pushes it is {pct(early("random").mean)} with random choice and {pct(early("info_gain").mean)}
-          with information gain. Compared scene by scene, the difference is well outside what chance would
-          give.
+          <strong>Choosing beats random.</strong> In the training range the average mass error starts at
+          {pct(prior)}. After {MID} pushes it is {pct(at(TRAIN, "random", MID).mean, 1)} with random choice
+          and {pct(at(TRAIN, "info_gain", MID).mean, 1)} with information gain. At that point every strategy
+          that chooses is clearly ahead of random on all five kinds of scene. Later random catches up, once
+          it has happened to push every object, but information gain is still ahead after {int(budget)} pushes
+          in the training range and on three of the four shifts. The exception is heavier objects, below.
         </li>
         <li>
-          <strong>But mostly by doing what the simple rule does.</strong> The rule reaches
-          {pct(early("heuristic").mean)} after {EARLY} pushes too. After {int(budget)} pushes the errors are
-          {pct(final("random").mean, 1)} (random), {pct(final("heuristic").mean, 1)} (simple rule) and
-          {pct(final("info_gain").mean, 1)} (information gain): a small lead over the rule. And what makes
-          the learned scores spread their pushes over every object is the knowledge handed to them about
-          the range of masses, not anything they learned.
+          <strong>Information gain beats the simple rule, but only by a little.</strong> The rule, "push
+          each object once", needs no model at all, and it gets most of the way: after {MID} pushes it is at
+          {pct(at(TRAIN, "heuristic", MID).mean, 1)}. After {int(budget)} pushes the errors are
+          {pct(finalMean(TRAIN, "random"), 1)} (random), {pct(finalMean(TRAIN, "heuristic"), 1)} (simple
+          rule) and {pct(finalMean(TRAIN, "info_gain"), 1)} (information gain). That lead, under one
+          percentage point, is clear in the training range, with higher friction and with more objects. On
+          bouncier objects information gain ties the rule, and its learned-uncertainty version is slightly
+          behind it.
         </li>
         <li>
-          <strong>The original scores lose to random.</strong> They end at {pct(final("info_gain_naive").mean)},
-          against {pct(final("random").mean, 1)} for random, because they leave some objects unpushed.
+          <strong>On heavier objects the simple rule wins, and nothing works well.</strong> Training masses
+          ran from {formatNumber(trainMassLo, { digits: 1 })} to {formatNumber(trainMassHi, { digits: 1 })}; in
+          this test they run from {formatNumber(oodMassLo, { digits: 1 })} to
+          {formatNumber(oodMassHi, { digits: 1 })}. After {int(budget)} pushes every strategy is still
+          {pct(heavyLo)} to {pct(heavyHi)} off. The rule ends lowest, and the learned scores end slightly
+          worse than random. The model does not <Term id="extrapolate">extrapolate</Term> beyond the masses
+          it trained on.
         </li>
         <li>
-          <strong>On unusual scenes</strong> (higher friction, bouncier objects, more objects, heavier
-          objects; see <Term id="ood">out of distribution</Term>) choosing beats random early on, within the
-          first few pushes, on every one. Against the simple rule at the end, information gain keeps a small
-          lead on higher friction and more objects and ties it on bouncier objects; ensemble disagreement
-          loses to the rule on bouncier objects; on heavier objects both learned scores lose to the rule,
-          and by {int(budget)} pushes they end slightly worse than random.
-        </li>
-        <li>
-          <strong>Heavier objects defeat everything.</strong> Training masses ran from {formatNumber(trainMassLo, { digits: 1 })}
-          to {formatNumber(trainMassHi, { digits: 1 })}; in this test they run from {formatNumber(oodMassLo, { digits: 1 })} to
-          {formatNumber(oodMassHi, { digits: 1 })}. After {int(budget)} pushes random choice, the simple rule
-          and both corrected scores are still {pct(heavyLo)} to {pct(heavyHi)} off, and the original scores are
-          further off still. The model does not <Term id="extrapolate">extrapolate</Term> beyond the masses it
-          trained on.
+          <strong>The model's own uncertainty can replace the handed-over range, but adds nothing.</strong>
+          The newer versions of the two learned scores end within
+          {formatNumber(learnedVsPriorMax, { digits: 1, percent: true, unit: "percentage points" })} of the
+          older ones on every kind of scene. With this many scenes even such small differences can be told
+          apart from zero, and they go both ways: the newer versions are very slightly ahead on some kinds of
+          scene, and the newer information gain is slightly behind the older one on heavier and bouncier
+          objects. That uncertainty was checked on its own beforehand, against
+          {int(lcCriteria.length)} criteria written down in advance. It is honest (for objects never pushed,
+          its 90% ranges contain the true mass {pct(lcNeverCov90)} of the time), but it failed one criterion:
+          it is no better than a simple table that only counts how often each object was pushed.
         </li>
       </ul>
       <p>
         So: choosing experiments beats random choice when mass is the hidden property. That
-        <Term id="learned-curiosity">learned curiosity</Term> beats a simple rule is not shown. <a href={href("/results/")}>Results</a> has every
-        number with its settings, and the <a href={href("/log/")}>research log</a> tells how each result came
-        about.
+        <Term id="learned-curiosity">learned curiosity</Term> beats a simple rule is shown only by a small
+        margin, and not on every kind of scene. In every scene tested here, pushing each object once is
+        already close to the best plan, which leaves the learned scores little room. <a href={href("/results/")}>Results</a>
+        has every number with its settings, and the <a href={href("/log/")}>research log</a> tells how each
+        result came about.
       </p>
     </div>
 
@@ -753,10 +816,11 @@ const MILESTONES = [
           and at most {int(budget)} experiments per scene. Only mass is estimated.
         </li>
         <li>
-          <strong>Small scale.</strong> Each model was trained once. The experiment comparison ran on
-          {int(nScenes)} scenes {int(nSeeds)} times per setting; the planned, larger comparison has not been
-          run. In every scene tested, pushing each object once is still a good plan, so these tests do not
-          reach the situations where learned curiosity would have to beat it.
+          <strong>One training run.</strong> The experiment comparison ran at its planned size, on
+          {int(nScenes)} scenes {int(nSeeds)} times per kind of scene, but each model was trained only once, so
+          how much the results depend on that one training run is not measured. And in every scene tested,
+          pushing each object once is still a good plan, so these tests do not reach the situations where
+          learned curiosity would have to beat it.
         </li>
         <li>
           <strong>Not a new idea in itself.</strong> Choosing experiments to identify a system's unknown
