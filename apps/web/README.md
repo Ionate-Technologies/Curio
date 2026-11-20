@@ -64,8 +64,8 @@ or to the Pyodide or pymunk pin; the browser loader checks file hashes and refus
 | Concern | Choice | Why |
 |---|---|---|
 | Site | **Astro**, static output | Content pages (research log, results) are Markdown; interactive pages are islands. Static output deploys anywhere. |
-| Hosting | **Vercel** or **Cloudflare Pages** (either; free tier is enough) | Static hosting + preview deploys per PR. |
-| Domain | `CNAME curio -> <project>.vercel.app` (or `<project>.pages.dev`) in the `ionatetechnologies.com` DNS zone | Subdomain only; the main site is untouched. |
+| Hosting | **AWS S3 + CloudFront**, deployed by `.github/workflows/deploy-site.yml` on every push to `main` that touches `apps/web` | Static files only; the bucket is private and served through CloudFront. |
+| Domain | `CNAME curio -> <distribution>.cloudfront.net` in the `ionatetechnologies.com` DNS zone | Subdomain only; the main site is untouched. |
 | Model inference | **ONNX Runtime Web** (WASM backend, WebGPU when available) | Curio's world model exported to ONNX from PyTorch; runs client-side, so no GPU server. |
 | Ground truth physics | **Pymunk in Pyodide**: the *same* engine and version as training (`pymunk==7.3.1`) | Truth must come from the engine the model learned from, not a JS re-implementation. |
 | Fallback physics | **FastAPI** service in `apps/api` on a small AWS/GCP VM (the team has VPS budget there) | Used only if the Pyodide check fails (below). Runs `curio.env.simulate` and returns replay JSON. |
