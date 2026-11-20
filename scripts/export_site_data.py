@@ -4,6 +4,7 @@
     uv run python scripts/export_site_data.py --only results       # just src/data/results.json
     uv run python scripts/export_site_data.py --only results --active-learned <run dir>
     uv run python scripts/export_site_data.py --only results --active-learned-ood <dir> ...
+    uv run python scripts/export_site_data.py --only results --active-learned-full <dir> ...
 
 WHY one script: the site follows a "numbers rule" (apps/web/README.md): every number it shows
 comes from generated JSON, never from text typed by hand. Keeping the whole export in one place
@@ -951,9 +952,14 @@ SETTINGS_SKIP: frozenset[str] = frozenset({"out", "workers", "threads", "json"})
 """Run arguments that do not change results (parallelism, output paths)."""
 
 
-def active_section(run_dir: Path, engine: str) -> dict[str, Any]:
+def active_section(
+    run_dir: Path, engine: str, pairs: Sequence[tuple[str, str]] = ()
+) -> dict[str, Any]:
     """Per-strategy, per-budget curves of an active-loop run, over whatever strategies and
-    metrics its summary.json contains (new runs add strategies such as `disagreement_naive`)."""
+    metrics its summary.json contains (new runs add strategies such as `disagreement_naive`).
+
+    `pairs` adds paired comparisons of single (strategy, reference) pairs to `paired_against`,
+    next to the comparison of every strategy with the heuristic (see `PAIRED_PAIRS`)."""
     path = run_dir / "summary.json"
     doc = load_json(path)
     meta = doc.get("meta", {})
@@ -998,11 +1004,19 @@ def active_section(run_dir: Path, engine: str) -> dict[str, Any]:
             "rounds": sorted((int(k) for k in calib), key=int),
             "by_round": {k: parse_calibration(v) for k, v in calib.items()},
         }
-    if "logmass_diagnostic_random" in doc:
-        out["logmass_diagnostic_random"] = doc["logmass_diagnostic_random"]
+    for key in ("logmass_diagnostic_random", "least_pushed_share", "logmass_calibration"):
+        if key in doc:
+            out[key] = doc[key]
     rows_path = run_dir / "rows.json"
     if rows_path.exists():
-        paired = paired_against(load_json_rows(rows_path), strategies, metrics, PAIRED_REFERENCES)
+        rows = load_json_rows(rows_path)
+        paired = paired_against(rows, strategies, metrics, PAIRED_REFERENCES)
+        for strategy, ref in pairs:
+            if strategy not in strategies or ref not in strategies:
+                continue
+            one = paired_against(rows, strategies, metrics, (ref,), only=(strategy,))
+            for r, by_strategy in one.items():
+                paired.setdefault(r, {}).update(by_strategy)
         if paired:
             out["paired_against"] = {"source": rel(rows_path), **paired}
     return out
@@ -1026,8 +1040,11 @@ def paired_against(
     strategies: Sequence[str],
     metrics: Sequence[str],
     references: Sequence[str],
+    only: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """{reference: {strategy: {metric: [{budget, diff, diff_ci, n}]}}}, strategy minus reference.
+
+    `only` limits the compared strategies (default: every strategy but the reference).
 
     Same statistic as the run's own paired columns (`scripts/run_active_learned.py`): the mean of
     the per-unit differences and 1.96 x their sample std / sqrt(n), over the units (seed, scene)
@@ -1043,7 +1060,7 @@ def paired_against(
             continue
         by_strategy: dict[str, Any] = {}
         for s in strategies:
-            if s == ref:
+            if s == ref or (only is not None and s not in only):
                 continue
             by_metric: dict[str, Any] = {}
             for m in metrics:
@@ -1116,6 +1133,78 @@ def active_ood_section(run_dirs: Sequence[Path], engine: str) -> dict[str, Any]:
     return {"presets": list(runs), "runs": runs}
 
 
+FULL_LEARNED_RUNS: tuple[str, ...] = ("results/active_learned/run5_train",) + tuple(
+    f"results/active_learned/run5_ood_{p.removeprefix('ood_')}" for p in OOD_PRESETS
+)
+"""Default run directories of the full-size learned comparison (500 scenes x 5 seeds per preset,
+members with the learned log-mass variance head): the train preset, then each OOD preset."""
+
+PAIRED_PAIRS: tuple[tuple[str, str], ...] = (
+    ("info_gain_learned", "info_gain"),
+    ("disagreement_learned", "disagreement"),
+)
+"""(strategy, reference) pairs compared per unit in the full-size runs: each score that uses the
+learned per-member variance against the same score with the hand-given prior variance. Whether
+the learned variance changes anything is the question those runs add, so the site needs the
+paired difference, not two means read side by side."""
+
+LOGMASS_CHECK: Path = REPO_ROOT / "results/active_learned/logmass_check.json"
+"""Default `scripts/check_logmass_var.py --json` output: the acceptance check of the variance
+head the full-size runs use."""
+
+
+def active_full_section(run_dirs: Sequence[Path], engine: str) -> dict[str, Any]:
+    """One `active_section` per run (train preset included), keyed by preset, in the order given.
+
+    WHY a section apart from `active_learned` / `active_learned_ood`: these runs use other
+    members (with the variance head), other strategies and another scale, so mixing them into the
+    older sections would put numbers from different models side by side. Same checks as
+    `active_ood_section`: every directory must exist and name a distinct preset.
+    """
+    runs: dict[str, Any] = {}
+    for d in run_dirs:
+        if not d.is_dir():
+            raise FileNotFoundError(f"active-loop run directory not found: {d}")
+        sec = active_section(d, engine, PAIRED_PAIRS)
+        preset = sec.get("preset")
+        if not isinstance(preset, str):
+            raise ValueError(f"{d}: no preset in summary.json")
+        if preset in runs:
+            raise ValueError(f"{d}: preset {preset!r} given twice")
+        runs[preset] = {**sec, "shift": preset_shift(preset) if preset != "train" else []}
+    if "train" not in runs:
+        raise ValueError("the full-size comparison needs a train-preset run")
+    return {"presets": list(runs), "runs": runs}
+
+
+LOGMASS_STRATA: tuple[str, ...] = ("c0", "c0_b0", "c1_nu0", "c1_nu1", "c2", "c3p", "c1p", "all")
+"""Strata of `scripts/check_logmass_var.py` copied to the site (c = pushes of the queried object
+in the context; c0 never pushed, c1p pushed at least once, all = every row)."""
+
+
+def logmass_check_section(path: Path) -> dict[str, Any]:
+    """The ensemble's numbers and the pass/fail list of the variance-head acceptance check.
+
+    Per-member tables are left out: the criteria are judged on the ensemble, and the page shows
+    only what the verdict rests on. A failed criterion is copied exactly like a passed one.
+    """
+    doc = load_json(path)
+    ens = doc["ensemble"]
+    return {
+        "source": rel(path),
+        "members": doc.get("members"),
+        "split": doc.get("split"),
+        "n_scenes": doc.get("scenes"),
+        "budgets": doc.get("budgets"),
+        "accepted": doc.get("accepted"),
+        "criteria": doc.get("criteria", []),
+        "strata": {k: ens[k] for k in LOGMASS_STRATA if k in ens},
+        "c0_by_budget": ens.get("c0_by_budget"),
+        "nll_head": ens.get("nll_head_same_rows"),
+        "nll_lookup": ens.get("nll_lookup"),
+    }
+
+
 def fit_engine_section(paths: Sequence[Path]) -> dict[str, Any]:
     """Summaries of `scripts/fit_engine.py --json` files (per-scene fits are left out)."""
     runs = []
@@ -1145,6 +1234,8 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
         "active_fitted": active_section(args.active_fitted, "fitted_engine"),
         "active_learned": active_section(args.active_learned, "learned_ensemble"),
         "active_learned_ood": active_ood_section(args.active_learned_ood, "learned_ensemble"),
+        "active_learned_full": active_full_section(args.active_learned_full, "learned_ensemble"),
+        "logmass_check": logmass_check_section(args.logmass_check),
     }
     omitted: dict[str, str] = {}
     if args.fit_engine_json:
@@ -1181,7 +1272,9 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
                 "source": [r["source"] for r in v["runs"]],
                 "runs": [{"n_scenes": r["n_scenes"], "seed": r["seed"]} for r in v["runs"]],
             }
-        if sec == "active_learned_ood":
+        if sec == "logmass_check":
+            return {"source": [v["source"]], "n_scenes": v["n_scenes"], "split": v["split"]}
+        if sec in ("active_learned_ood", "active_learned_full"):
             runs = [counts_active(r) for r in v["runs"].values()]
             return {
                 "source": [s for r in runs for s in r["source"]],
@@ -1257,6 +1350,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         + ")",
     )
     p.add_argument(
+        "--active-learned-full",
+        type=Path,
+        action="append",
+        default=None,
+        help="full-size learned active-loop run directory, one per preset including train "
+        "(repeatable; default: " + ", ".join(FULL_LEARNED_RUNS) + ")",
+    )
+    p.add_argument(
+        "--logmass-check",
+        type=Path,
+        default=LOGMASS_CHECK,
+        help="scripts/check_logmass_var.py --json output (the variance head's acceptance check)",
+    )
+    p.add_argument(
         "--fit-engine-json",
         type=Path,
         action="append",
@@ -1276,6 +1383,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ]
     if args.active_learned_ood is None:
         args.active_learned_ood = [REPO_ROOT / d for d in OOD_LEARNED_RUNS]
+    if args.active_learned_full is None:
+        args.active_learned_full = [REPO_ROOT / d for d in FULL_LEARNED_RUNS]
     return args
 
 

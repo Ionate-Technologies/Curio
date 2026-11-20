@@ -349,6 +349,13 @@ const METRIC: Record<string, MetricMeta> = {
     unit: "px",
     lowerBetter: true,
   },
+  mass_rel_learned: {
+    label: "Relative mass error, learned-variance estimate",
+    axis: "Mean relative mass error",
+    digits: 1,
+    percent: true,
+    lowerBetter: true,
+  },
   mass_spread: {
     label: "Ensemble spread of mass",
     axis: "Std of mass across members",
@@ -598,20 +605,6 @@ const naive = L.strategies.filter((s) => L.isNaive(s));
 const hasHeuristic = L.strategies.includes("heuristic");
 const learnedPrimary = PRIMARY.filter((m) => L.metrics.includes(m));
 const metricPhrase = (m: string) => metricMeta(m).short ?? metricMeta(m).label.toLowerCase();
-/** "mass error at budgets 2 to 10 and 10-frame and 50-frame held-out error at budgets 2 to 9":
- * the primary metrics on which a strategy beats random, grouped by identical budget ranges. */
-function betterSummary(a: typeof L, s: string): string {
-  const groups = new Map<string, string[]>();
-  for (const m of PRIMARY.filter((x) => a.metrics.includes(x))) {
-    const at = atBudgets(a.budgetsVsRandom(s, m, "better"));
-    groups.set(at, [...(groups.get(at) ?? []), metricPhrase(m)]);
-  }
-  const phrase = (ms: string[]) =>
-    ms.length > 1 && ms.every((m) => m.endsWith(" held-out error"))
-      ? `${joinWords(ms.map((m) => m.replace(" held-out error", "")))} held-out error`
-      : joinWords(ms);
-  return joinWords([...groups].map(([at, ms]) => `${phrase(ms)} ${at}`));
-}
 /** "better at budgets 3 to 8 and never worse" / "... and worse at budget 2". */
 const betterWorse = (better: readonly number[], worse: readonly number[]) =>
   `better ${atBudgets(better)} and ${worse.length === 0 ? "never worse" : `worse ${atBudgets(worse)}`}`;
@@ -673,7 +666,6 @@ const phRows = (hasPH ? L.strategies.filter((s) => s !== "heuristic" && s !== L.
 );
 const phOf = (s: string, m: string) => phRows.find((r) => r.strategy === s && r.metric === m) ?? null;
 const igVsHeurMass = phOf("info_gain", "mass_rel");
-const heurFinalMass = hasHeuristic && L.metrics.includes("mass_rel") ? L.finalCell("heuristic", "mass_rel") : null;
 
 // Log-mass diagnostic on the random runs: pushed versus never-pushed objects.
 const DG = "active_learned.logmass_diagnostic_random";
@@ -822,6 +814,144 @@ const oodMass = oodRuns.find((r) => r.shift.some((s) => s.property === "mass")) 
 const oodMassLowest = oodMass ? lowestAtFinal(oodMass.a, "mass_rel") : null;
 const learnedT90 = topCov(calLast, "t_predictive");
 
+// --- 6. Full-size comparison (the current headline result) --------------------------------------
+
+/** The runs at the planned size (train preset plus the four shifts), with the variance head. They
+ * replace the two smaller learned-ensemble runs above as the result the claim rests on. */
+const FULL = "active_learned_full";
+/** The intermediate budget the full-size tables show next to the final one (a display choice). */
+const FULL_MID_BUDGET = 4;
+/** (strategy with the learned variance, the same score with the hand-given prior). */
+const LEARNED_PAIRS: readonly (readonly [string, string])[] = [
+  ["info_gain_learned", "info_gain"],
+  ["disagreement_learned", "disagreement"],
+];
+const fullRuns = strList(`${FULL}.presets`).map((preset) => {
+  const sec = `${FULL}.runs.${preset}`;
+  const a = buildActive(sec);
+  const shift = list(`${sec}.shift`).map((_, i) => ({
+    property: str(`${sec}.shift.${i}.property`),
+    train: numList(`${sec}.shift.${i}.train`),
+    preset: numList(`${sec}.shift.${i}.preset`),
+  }));
+  const at = (s: string, m: string, b: number) => a.cells(s, m)?.find((c) => c.budget === b) ?? null;
+  /** Paired cells of `s` minus `ref` at budgets > 0, with the budgets where it is clearly better or worse. */
+  const vs = (ref: string, s: string, m: string) => {
+    const cs = pairedCells(sec, ref, s, m).filter((c) => c.budget > 0);
+    return {
+      cells: cs,
+      better: cs.filter((c) => cellVerdict(c) === "better").map((c) => c.budget),
+      worse: cs.filter((c) => cellVerdict(c) === "worse").map((c) => c.budget),
+      final: cs.find((c) => c.budget === a.budget) ?? null,
+      mid: cs.find((c) => c.budget === FULL_MID_BUDGET) ?? null,
+    };
+  };
+  const share = (s: string) =>
+    has(sec, "least_pushed_share") && has(`${sec}.least_pushed_share`, s) ? num(`${sec}.least_pushed_share.${s}`) : null;
+  const isTrain = preset === "train";
+  const label = isTrain ? "Training range" : oodPresetLabel(preset);
+  return {
+    preset,
+    sec,
+    a,
+    isTrain,
+    label,
+    short: isTrain ? "the training range" : label.replace(/\s*\(.*\)$/, "").toLowerCase(),
+    shift,
+    at,
+    vs,
+    share,
+    massChart: a.charts.find((c) => c.metric === "mass_rel") ?? null,
+  };
+});
+type FullRun = (typeof fullRuns)[number];
+const fullTrain = fullRuns.find((r) => r.isTrain) ?? null;
+const fullShifts = fullRuns.filter((r) => !r.isTrain);
+if (!fullTrain) throw new Error("results.json: active_learned_full has no train-preset run");
+const FT = fullTrain;
+const fullBudget = FT.a.budget;
+const fullMetrics = PRIMARY.filter((m) => fullRuns.every((r) => r.a.metrics.includes(m)));
+/** Model-based strategies of the full-size runs (everything but random and the heuristic). */
+const fullModel = FT.a.strategies.filter((s) => s !== FT.a.ref && s !== "heuristic");
+const fullPairs = LEARNED_PAIRS.filter(([s, ref]) => FT.a.strategies.includes(s) && FT.a.strategies.includes(ref));
+const fullHasIG = FT.a.strategies.includes("info_gain") && FT.a.strategies.includes("info_gain_learned");
+const massPct = (v: number | null) => fmt(v, metricFmt("mass_rel"));
+/** "better at budgets 4 to 10", "worse at budgets 1 to 10", "never clearly different" (vs `ref`). */
+function vsText(r: FullRun, ref: string, s: string, m = "mass_rel"): string {
+  const v = r.vs(ref, s, m);
+  const parts = [
+    v.better.length > 0 ? `better ${atBudgets(v.better)}` : null,
+    v.worse.length > 0 ? `worse ${atBudgets(v.worse)}` : null,
+  ].filter((x): x is string => x !== null);
+  return parts.length > 0 ? joinWords(parts) : "never clearly different";
+}
+/** Runs on which every strategy beats random on mass error at the intermediate budget. */
+const fullAllBeatRandomMid = fullRuns.filter((r) =>
+  r.a.strategies.filter((s) => s !== r.a.ref).every((s) => cellVerdict(r.at(s, "mass_rel", FULL_MID_BUDGET)) === "better"),
+);
+/** Runs where both information-gain scores end clearly better (or worse) than the heuristic on mass error. */
+const igFinalVsHeur = (r: FullRun, kind: CellVerdict) =>
+  fullHasIG && ["info_gain", "info_gain_learned"].every((s) => cellVerdict(r.vs("heuristic", s, "mass_rel").final) === kind);
+const fullIgWins = fullRuns.filter((r) => igFinalVsHeur(r, "better"));
+const fullIgLoses = fullRuns.filter((r) => igFinalVsHeur(r, "worse"));
+const fullIgMixed = fullRuns.filter((r) => !fullIgWins.includes(r) && !fullIgLoses.includes(r));
+const fullShiftWins = fullIgWins.filter((r) => !r.isTrain);
+/** Largest |learned minus hand-prior| paired difference in mass error at the final budget, over every run and pair. */
+const learnedVsPriorMax = fullRuns
+  .flatMap((r) => fullPairs.map(([s, ref]) => r.vs(ref, s, "mass_rel").final))
+  .reduce((a, c) => (c && c.diff !== null ? Math.max(a, Math.abs(c.diff)) : a), 0);
+/** First budget from which info_gain stays clearly better than the heuristic on the training range. */
+function fromBudget(bs: readonly number[], last: number): number | null {
+  if (bs.length === 0 || !bs.includes(last)) return null;
+  let b = last;
+  while (bs.includes(b - 1)) b -= 1;
+  return b;
+}
+const igFrom = fullHasIG ? fromBudget(FT.vs("heuristic", "info_gain", "mass_rel").better, fullBudget) : null;
+const fullMass = fullRuns.find((r) => r.shift.some((s) => s.property === "mass")) ?? null;
+const fullMassLowest = fullMass ? lowestAtFinal(fullMass.a, "mass_rel") : null;
+const fullScaleText = sameUnitsText(FT.a);
+
+// Acceptance check of the learned variance head (scripts/check_logmass_var.py).
+const LC = "logmass_check";
+const lcCriteria = list(`${LC}.criteria`).map((_, i) => ({
+  name: str(`${LC}.criteria.${i}.name`),
+  pass: lookup(`${LC}.criteria.${i}.pass`) === true,
+  value: str(`${LC}.criteria.${i}.value`),
+}));
+const lcFailed = lcCriteria.filter((c) => !c.pass);
+const lcAccepted = lookup(`${LC}.accepted`) === true;
+const lcStratum = (k: string) => ({
+  n: num(`${LC}.strata.${k}.n`),
+  std: num(`${LC}.strata.${k}.std`),
+  rmse: num(`${LC}.strata.${k}.rmse`),
+  cov50: num(`${LC}.strata.${k}.cov50`),
+  cov90: num(`${LC}.strata.${k}.cov90`),
+  nll: num(`${LC}.strata.${k}.nll`),
+});
+const LC_STRATA: readonly { key: string; label: string }[] = [
+  { key: "c0", label: "Never pushed in the context" },
+  { key: "c0_b0", label: "Never pushed, no context at all" },
+  { key: "c1_nu0", label: "Pushed once, no reference experiment" },
+  { key: "c1_nu1", label: "Pushed once, with a reference experiment" },
+  { key: "c2", label: "Pushed twice" },
+  { key: "c3p", label: "Pushed three or more times" },
+  { key: "c1p", label: "Pushed at least once" },
+  { key: "all", label: "All queries" },
+];
+const lcNever = lcStratum("c0");
+const lcPushed = lcStratum("c1p");
+const lcNllHead = num(`${LC}.nll_head`);
+const lcNllLookup = num(`${LC}.nll_lookup`);
+const lcScenes = reqNum(`${LC}.n_scenes`);
+const lcSplit = splitLabel(str(`${LC}.split`)).toLowerCase();
+const PASS_TEXT = (p: boolean) => (p ? "Pass" : "Fail");
+/** Every criterion of one numbered group (the leading digit of its name) passed. */
+const lcGroupPass = (n: string) => {
+  const g = lcCriteria.filter((c) => c.name.startsWith(`${n} `));
+  return g.length > 0 && g.every((c) => c.pass);
+};
+
 // --- "In short" lines at the top of each section (plain words; every number from results.json) --
 
 /** Baselines: the learned model with the lowest long-horizon error on each test split. */
@@ -868,8 +998,14 @@ const SECTIONS = [
   { id: "baselines", title: "Prediction baselines", asks: "Can the learned model predict motion?" },
   { id: "m4", title: "Inferring hidden mass", asks: "Can it work out mass from past experiments?" },
   { id: "active-fitted", title: "Choosing experiments: fitted engine", asks: "Does choosing help when the physics is known?" },
-  { id: "active-learned", title: "Choosing experiments: learned ensemble", asks: "The main question, with Curio's own model" },
-  { id: "active-ood", title: "Out of distribution", asks: "Does the answer hold on unfamiliar scenes?" },
+  {
+    id: "active-full",
+    title: "Choosing experiments: full-size comparison",
+    asks: "The main question, with Curio's own model, on familiar and unfamiliar scenes",
+  },
+  { id: "logmass-check", title: "Check of the learned uncertainty", asks: "Is the model's own sense of its uncertainty honest?" },
+  { id: "active-learned", title: "Earlier run: learned ensemble (superseded)", asks: "The smaller run that came first" },
+  { id: "active-ood", title: "Earlier runs: out of distribution (superseded)", asks: "The smaller runs on unfamiliar scenes" },
 ] as const;
 ---
 
@@ -922,17 +1058,40 @@ const SECTIONS = [
             </li>
             <li>
               <strong>Choosing which object to push beats pushing at random</strong>: the mass estimates get
-              good in fewer experiments. This holds on the ordinary scenes and, early on (within the first
-              few pushes), on all four kinds of unusual scene.
+              good in fewer experiments. In the full-size comparison ({fullScaleText} per kind of scene) this
+              holds on the ordinary scenes and, after {countWord(FULL_MID_BUDGET, "push", "pushes")}, on{" "}
+              {fullAllBeatRandomMid.filter((r) => !r.isTrain).length === fullShifts.length
+                ? `all ${countWord(fullShifts.length, "kind", "kinds")}`
+                : joinWords(fullAllBeatRandomMid.filter((r) => !r.isTrain).map((r) => r.short))}{" "}
+              of unusual scene.
             </li>
             <li>
-              <strong>But the learned ways of choosing mostly copy a simple rule</strong>, "push each object
-              once", which does almost as well with no model at all. What makes them push every object is
-              the range of masses they were told in advance (a <Term id="prior">prior</Term>), not anything
-              they learned. Their lead over the rule is small where it exists: on the unusual scenes,
-              information gain keeps a small lead for higher friction and more objects and ties the rule for
-              bouncier objects, disagreement loses to the rule for bouncier objects, and on heavier objects
-              both lose to it.
+              <strong>Information gain beats a simple rule, but only by a little</strong>. The rule, "push each
+              object once", needs no model at all.
+              {fullHasIG && igFrom !== null && (
+                <>
+                  {" "}On the ordinary scenes, information gain has clearly lower mass error than the rule from push{" "}
+                  {igFrom} on: after {countWord(fullBudget, "push", "pushes")} its estimates are{" "}
+                  {massPct(FT.a.finalCell("info_gain", "mass_rel")?.mean ?? null)} off on average, against{" "}
+                  {massPct(FT.a.finalCell("heuristic", "mass_rel")?.mean ?? null)} for the rule.
+                </>
+              )}{" "}
+              {`${[
+                fullShiftWins.length > 0 ? `The same small lead holds for ${joinWords(fullShiftWins.map((r) => r.short))}` : null,
+                fullIgMixed.length > 0 ? `for ${joinWords(fullIgMixed.map((r) => r.short))} it is a tie or slightly worse` : null,
+                fullIgLoses.length > 0 ? `for ${joinWords(fullIgLoses.map((r) => r.short))} the rule wins` : null,
+              ]
+                .filter((x): x is string => x !== null)
+                .join("; ")
+                .replace(/^f/, "F")}.`}
+            </li>
+            <li>
+              <strong>Letting the model judge its own uncertainty changed almost nothing.</strong> The newer
+              versions of the two learned scores use the model's own estimate of how unsure it is, instead of a
+              range of masses handed to them in advance (a <Term id="prior">prior</Term>). They end within{" "}
+              {fmt(learnedVsPriorMax, { digits: 1, percent: true, unit: "percentage points" })} of the older versions
+              everywhere. The check of that learned uncertainty passed on honesty but failed one test: it is no
+              better than a simple table that only counts how often each object was pushed.
             </li>
             <li>
               <strong>The first version did worse than random</strong>, because it read agreement between the
@@ -994,7 +1153,9 @@ const SECTIONS = [
       </blockquote>
       <p class="claim__status">
         <strong>Under test, not established.</strong>
-        {corrected.length > 0 && " Partly supported: choosing experiments beats random choice when mass is the hidden quantity, on the training distribution. It is not yet shown that learned curiosity beats a simple rule."}
+        {" "}Partly supported at the planned size: choosing experiments beats random choice when mass is the hidden
+        quantity, on the training range and on unfamiliar scenes. Information gain beats a simple rule only by a
+        small margin, and not on every kind of scene; it loses to the rule on heavier objects.
       </p>
       <ul class="claim__list">
         <li>
@@ -1004,57 +1165,57 @@ const SECTIONS = [
           <Metric key="m4.gate.mass_r2_target" digits={2} />. It does not extrapolate to heavier objects than it
           was trained on.
         </li>
-        {
-          corrected.length > 0 ? (
+        <li>
+          <strong>Supported: choosing beats random.</strong> In the full-size comparison with the learned ensemble
+          ({fullScaleText} for each kind of scene), every strategy that chooses has lower mass error than random after{" "}
+          {countWord(FULL_MID_BUDGET, "experiment", "experiments")} on{" "}
+          {fullAllBeatRandomMid.length === fullRuns.length ? "the training range and on all four shifts" : joinWords(fullAllBeatRandomMid.map((r) => r.short))}{" "}
+          (paired 95% intervals that exclude zero).
+          {fullHasIG && (
             <>
-              <li>
-                <strong>Supported.</strong> With the learned ensemble ({scaleText(learned)}), the corrected
-                model-based scores beat random:{" "}
-                {`${corrected.map((s) => `${learned.label(s)} has lower ${betterSummary(learned, s)}`).join("; ")}`}{" "}
-                (paired 95% intervals that exclude zero).
-                {lowestMass && (
-                  <>
-                    {" "}At budget {lowestMass.cell.budget}, {learned.label(lowestMass.strategy)} has the lowest mass
-                    error of all strategies ({fmt(lowestMass.cell.mean, metricFmt("mass_rel"))}).
-                  </>
-                )}
-              </li>
-              <li>
-                <strong>Not supported yet: that learned curiosity beats a simple rule.</strong>
-                {hasHeuristic &&
-                  ` The ${HEURISTIC.toLowerCase()}, which pushes each object once, also beats random on mass error ${atBudgets(
-                    learned.budgetsVsRandom("heuristic", "mass_rel", "better"),
-                  )}, and the corrected scores' curves track it closely: their prior term mostly makes them do the same thing.`}
-                {igVsHeurMass?.final && heurFinalMass && (
-                  <>
-                    {" "}{learned.label("info_gain")}'s margin over the {HEURISTIC.toLowerCase()} is small: at budget {igVsHeurMass.final.budget},
-                    its mass error differs from the heuristic's by{" "}
-                    {fmt(igVsHeurMass.final.diff, { digits: 1, percent: true, signed: true })} ±{" "}
-                    {fmt(igVsHeurMass.final.diffCi, { digits: 1, percent: true, unit: "percentage points" })} (paired),
-                    against a heuristic error of{" "}
-                    {fmt(heurFinalMass.mean, metricFmt("mass_rel"))}.
-                  </>
-                )}{" "}
-                The prior those scores use for never-pushed objects is the training mass range, handed to the agent.
-              </li>
-              {naive.length > 0 && (
-                <li>
-                  <strong>Not supported: the original scores.</strong>{" "}
-                  {`${naive
-                    .map((s) => `${learned.label(s)} is worse than random on mass error ${atBudgets(learned.budgetsVsRandom(s, "mass_rel", "worse"))}`)
-                    .join("; ")}.`}
-                  {independentMembers && " Training the ensemble members independently did not fix them."}
-                </li>
-              )}
+              {" "}On the training range, information gain ends with{" "}
+              {massPct(FT.a.finalCell("info_gain", "mass_rel")?.mean ?? null)} mass error after{" "}
+              {countWord(fullBudget, "experiment", "experiments")}, against{" "}
+              {massPct(FT.a.finalCell("random", "mass_rel")?.mean ?? null)} for random.
             </>
-          ) : (
+          )}
+        </li>
+        <li>
+          <strong>Supported only by a small margin: that learned curiosity beats a simple rule.</strong>
+          {fullHasIG && (
+            <>
+              {" "}On the training range, against the {HEURISTIC.toLowerCase()} on mass error, information gain is{" "}
+              {vsText(FT, "heuristic", "info_gain")}; at budget {FULL_MID_BUDGET} its error is{" "}
+              {massPct(FT.at("info_gain", "mass_rel", FULL_MID_BUDGET)?.mean ?? null)} against the rule's{" "}
+              {massPct(FT.at("heuristic", "mass_rel", FULL_MID_BUDGET)?.mean ?? null)}, and at budget {fullBudget}{" "}
+              {massPct(FT.a.finalCell("info_gain", "mass_rel")?.mean ?? null)} against{" "}
+              {massPct(FT.a.finalCell("heuristic", "mass_rel")?.mean ?? null)}.
+            </>
+          )}{" "}
+          {`${[
+            fullShiftWins.length > 0 ? `Both information-gain scores also end ahead of the rule on ${joinWords(fullShiftWins.map((r) => r.short))}` : null,
+            fullIgMixed.length > 0 ? `they tie it or fall slightly behind on ${joinWords(fullIgMixed.map((r) => r.short))}` : null,
+            fullIgLoses.length > 0 ? `they lose to it on ${joinWords(fullIgLoses.map((r) => r.short))}` : null,
+          ]
+            .filter((x): x is string => x !== null)
+            .join("; ")}.`}
+          {fullMass && fullMassLowest && (
+            <>
+              {" "}On {fullMass.short} every strategy stays far off (lowest mass error after {fullMassLowest.cell.budget}{" "}
+              experiments: {massPct(fullMassLowest.cell.mean)}, {FT.a.label(fullMassLowest.strategy).toLowerCase()}).
+            </>
+          )}
+        </li>
+        {
+          fullPairs.length > 0 && (
             <li>
-              In the active-learning comparison with the learned ensemble, at the largest budget on mass error:{" "}
-              {`${learned.verdicts
-                .filter((v) => v.metric === "mass_rel")
-                .map((v) => `${learned.label(v.strategy)}: ${VERDICT_TEXT[v.finalVerdict]}`)
-                .join("; ")}.`}
-              {learned.preFix && " The two model-based strategies in this run are the original, spread-only versions, which were later found to be flawed."}
+              <strong>Not supported: that the model's learned uncertainty helps.</strong> The scores that use the
+              ensemble's learned variance instead of the hand-given prior end within{" "}
+              {fmt(learnedVsPriorMax, { digits: 1, percent: true, unit: "percentage points" })} of mass error of the
+              hand-prior versions on every kind of scene. The acceptance check of that variance{" "}
+              {lcAccepted ? "passed" : `failed ${lcFailed.length} of its ${lcCriteria.length} criteria`}: it is
+              honest about its width, but it does not beat a lookup table indexed by push count (
+              <a href="#logmass-check">details</a>).
             </li>
           )
         }
@@ -1070,20 +1231,10 @@ const SECTIONS = [
             )
             .join("; ")}.`}
         </li>
-        {
-          oodRuns.length > 0 && (
-            <li>
-              <strong>Out of distribution</strong> ({countWord(oodRuns.length, "preset", "presets")}, each shifting one property
-              of the scenes): choosing experiments beats random on mass error at budget {OOD_MID_BUDGET} on{" "}
-              {oodAllBeatRandomMid.length === oodRuns.length ? "all of them" : joinWords(oodAllBeatRandomMid.map((r) => r.short))}.
-              Against the heuristic, the corrected scores win by a small margin on some presets and lose on others:{" "}
-              {oodRuns.map((r) => `${r.short}: ${oodVsHeurText(r)}`).join(". ")}.
-            </li>
-          )
-        }
         <li>
-          Not done: the planned comparison, with more seeds and many more scenes. Each model outside the ensemble was
-          trained once, and each out-of-distribution preset was run once. This is not enough to settle the question.
+          Earlier, smaller runs of the same comparison are kept below, marked as superseded. Each model outside
+          the ensemble was trained once, and the ensemble itself was trained once, so variation between training
+          runs is not measured.
         </li>
       </ul>
     </section>
@@ -1606,11 +1757,512 @@ const SECTIONS = [
       <Provenance section="active_fitted" />
     </section>
 
+    <!-- 4. Full-size comparison with the learned ensemble (headline) ----------------------------- -->
+    <section class="section" id="active-full" aria-labelledby="full-title">
+      <div class="prose">
+        <p class="eyebrow">Milestone 5, current result</p>
+        <h2 id="full-title">Choosing experiments: the full-size comparison</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> The main question at the planned size: with Curio's learned model, does choosing experiments beat random choice, does it beat a simple rule, and does that hold on scenes unlike the training ones?</p>
+        <p class="in-short">
+          <strong>In short:</strong> choosing beats random everywhere early on.
+          {fullHasIG && igFrom !== null && ` Information gain beats the ${HEURISTIC.toLowerCase()} on the training range from budget ${igFrom} on, by a small margin.`}
+          {fullShiftWins.length > 0 && ` The same holds on ${joinWords(fullShiftWins.map((r) => r.short))}.`}
+          {fullIgMixed.length > 0 && ` On ${joinWords(fullIgMixed.map((r) => r.short))} it ties the rule or falls slightly behind.`}
+          {fullIgLoses.length > 0 && ` On ${joinWords(fullIgLoses.map((r) => r.short))} the rule wins and every strategy stays far from the true masses.`}
+          {fullPairs.length > 0 && " Using the model's learned uncertainty instead of a hand-given prior changes almost nothing."}
+        </p>
+        <p>
+          The same loop as in the earlier runs, now at the planned size: {fullScaleText} for each of{" "}
+          {countWord(fullRuns.length, "kind of scene", "kinds of scene")}, the training range (preset{" "}
+          <code>{str(`${FT.sec}.preset`)}</code>) and {countWord(fullShifts.length, "shift", "shifts")} that each move one
+          range of the scene generator outside what the models were trained on:{" "}
+          {joinWords(
+            fullShifts.map(
+              (r) =>
+                `${r.short}, with ${joinWords(
+                  r.shift.map((s) => {
+                    const d = s.property === "n_objects" ? 0 : s.property === "mass" ? 1 : 2;
+                    return `${SHIFT_LABEL[s.property] ?? s.property} ${rangeText(s.preset, d)} instead of ${rangeText(s.train, d)}`;
+                  }),
+                )}`,
+            ),
+          )}. Every strategy ran on the same units, so every difference is paired.
+        </p>
+        <p>
+          The model is an ensemble of {FT.a.members ? countWord(FT.a.members.length, "learned model", "learned models") : "learned models"},
+          each trained separately with its own seed. New in these runs, each member also predicts how unsure it is
+          about each object's <Term id="log-mass">log mass</Term> (a learned variance). That gives two new strategies:
+          disagreement and information gain computed from this learned variance, with no hand-given{" "}
+          <Term id="prior">prior</Term>. The older versions, which give a never-pushed object the prior variance of
+          the training mass range, run next to them. Only mass is scored, because the model has no separate friction
+          or elasticity estimate.
+        </p>
+      </div>
+      <dl class="strategies">
+        {
+          FT.a.strategies.map((s) => (
+            <div>
+              <dt>{FT.a.label(s)}</dt>
+              <dd>{FT.a.desc(s) ?? "No description recorded for this strategy."}</dd>
+            </div>
+          ))
+        }
+      </dl>
+
+      <div class="note finding prose">
+        <p>
+          <strong>Finding.</strong> After {countWord(FULL_MID_BUDGET, "experiment", "experiments")}, every strategy
+          that chooses has lower mass error than random on{" "}
+          {fullAllBeatRandomMid.length === fullRuns.length ? "every kind of scene" : joinWords(fullAllBeatRandomMid.map((r) => r.short))}{" "}
+          (paired 95% intervals that exclude zero). Against the {HEURISTIC.toLowerCase()}, on mass error:
+        </p>
+        <ul>
+          {fullRuns.map((r) => (
+            <li>
+              <strong>{r.label}:</strong>{" "}
+              {fullModel.filter((s) => !r.a.isNaive(s)).map((s) => `${r.a.label(s)} is ${vsText(r, "heuristic", s)}`).join("; ")}.
+            </li>
+          ))}
+        </ul>
+        {
+          fullHasIG && (
+            <p>
+              The margins are small. On the training range at budget {FULL_MID_BUDGET}, information gain's mass error is{" "}
+              {massPct(FT.at("info_gain", "mass_rel", FULL_MID_BUDGET)?.mean ?? null)} and the learned-variance version's{" "}
+              {massPct(FT.at("info_gain_learned", "mass_rel", FULL_MID_BUDGET)?.mean ?? null)}, against{" "}
+              {massPct(FT.at("heuristic", "mass_rel", FULL_MID_BUDGET)?.mean ?? null)} for the rule; at budget {fullBudget}{" "}
+              they are {massPct(FT.a.finalCell("info_gain", "mass_rel")?.mean ?? null)} and{" "}
+              {massPct(FT.a.finalCell("info_gain_learned", "mass_rel")?.mean ?? null)} against{" "}
+              {massPct(FT.a.finalCell("heuristic", "mass_rel")?.mean ?? null)}. Random is at{" "}
+              {massPct(FT.at("random", "mass_rel", FULL_MID_BUDGET)?.mean ?? null)} and{" "}
+              {massPct(FT.a.finalCell("random", "mass_rel")?.mean ?? null)}.
+            </p>
+          )
+        }
+        {
+          fullPairs.length > 0 && (
+            <p>
+              Learned variance against hand-given prior, paired on the same units: the largest difference in mass error
+              at budget {fullBudget}, over every kind of scene and both scores, is{" "}
+              {fmt(learnedVsPriorMax, { digits: 1, percent: true, unit: "percentage points" })}. With this many units even such
+              small differences can have intervals that exclude zero (table below), but they are far too small to
+              matter.
+            </p>
+          )
+        }
+        {
+          fullMass && fullMassLowest && (
+            <p>
+              On {fullMass.short} every strategy stays far from the true masses: the lowest mass error at budget{" "}
+              {fullMassLowest.cell.budget} is {massPct(fullMassLowest.cell.mean)} ({FT.a.label(fullMassLowest.strategy)}). The
+              model was not trained on such masses and does not <Term id="extrapolate">extrapolate</Term> to them.
+            </p>
+          )
+        }
+      </div>
+
+      <div class="chart-grid">
+        {
+          fullRuns.map(
+            (r) =>
+              r.massChart && (
+                <LineChart
+                  id={`chart-full-${r.preset.replace(/[^a-z0-9]/gi, "-")}`}
+                  title={`${r.massChart.meta.label}: ${r.short}`}
+                  desc={`${r.massChart.meta.label} against the number of experiments run on the ${r.preset} preset (${r.a.nUnits} paired units), one line per strategy, with 95% confidence bands.`}
+                  series={r.massChart.series}
+                  xLabel="Experiments run (budget)"
+                  yLabel={r.massChart.meta.axis}
+                  yPercent={r.massChart.meta.percent === true}
+                  yMin={0}
+                  valueDigits={r.massChart.meta.digits}
+                />
+              ),
+          )
+        }
+      </div>
+      {
+        (() => {
+          const others = FT.a.charts.filter((c) => c.metric !== "mass_rel");
+          return (
+            others.length > 0 && (
+              <details class="more">
+                <summary>Other metrics on the training range</summary>
+                <div class="chart-grid">
+                  {others.map((c) => (
+                    <LineChart
+                      id={`chart-full-train-${c.metric.replace(/[^a-z0-9]/gi, "-")}`}
+                      title={`${c.meta.label} (training range)`}
+                      desc={`${c.meta.label} against the number of experiments run, one line per strategy.`}
+                      series={c.series}
+                      xLabel="Experiments run (budget)"
+                      yLabel={c.meta.axis}
+                      yPercent={c.meta.percent === true}
+                      yMin={0}
+                      valueDigits={c.meta.digits}
+                    />
+                  ))}
+                </div>
+                <p class="muted small prose">
+                  The learned-variance mass estimate is a second estimate from the same members: the exponential of the
+                  ensemble's mean log mass, with each member weighted by its learned variance. The headline mass error uses
+                  the members' mean mass.
+                </p>
+              </details>
+            )
+          );
+        })()
+      }
+
+      <details class="more more--table">
+        <summary>Tables: mean error and difference from random, per kind of scene</summary>
+        {
+          fullMetrics.map((m) => (
+            <div class="table-wrap">
+              <table class="data">
+                <caption>{metricMeta(m).label}: mean, and paired difference from random (95% CI; negative is better)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Strategy</th>
+                    <th scope="col">B = {FULL_MID_BUDGET}</th>
+                    <th scope="col">vs random, B = {FULL_MID_BUDGET}</th>
+                    <th scope="col">B = {fullBudget}</th>
+                    <th scope="col">vs random, B = {fullBudget}</th>
+                  </tr>
+                </thead>
+                {fullRuns.map((r) => (
+                  <tbody>
+                    <tr class="group">
+                      <th scope="colgroup" colspan="5">
+                        {r.label}
+                      </th>
+                    </tr>
+                    {r.a.strategies.map((s) => {
+                      const mid = r.at(s, m, FULL_MID_BUDGET);
+                      const fin = r.at(s, m, r.a.budget);
+                      const d = (c: Cell | null) =>
+                        s === r.a.ref ? "reference" : c && c.diff !== null ? `${fmt(c.diff, metricFmt(m, true))} ± ${fmt(c.diffCi, metricFmt(m))}` : "n/a";
+                      return (
+                        <tr>
+                          <th scope="row">{r.a.label(s)}</th>
+                          <td class="num">{fmt(mid?.mean ?? null, metricFmt(m))}</td>
+                          <td class="num">{d(mid)}</td>
+                          <td class="num">{fmt(fin?.mean ?? null, metricFmt(m))}</td>
+                          <td class="num">{d(fin)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          ))
+        }
+      </details>
+
+      <h3 class="subhead">Against the {HEURISTIC.toLowerCase()}</h3>
+      <div class="prose">
+        <p>
+          The heuristic pushes the least-tested object, so within the first few experiments it pushes every object
+          once. The model-based scores mostly do the same: the table of picks below shows how often each one pushed
+          an object that had been pushed the fewest times so far. The comparison pairs each strategy with the
+          heuristic on the same units (computed by the exporter from each run's per-unit rows).
+        </p>
+      </div>
+      <details class="more more--table">
+        <summary>Table: each strategy against the simple rule, per kind of scene</summary>
+        <div class="table-wrap">
+          <table class="data">
+            <caption>Paired comparison with the heuristic (strategy minus heuristic; negative is better)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Strategy</th>
+                <th scope="col">Metric</th>
+                <th scope="col">Better than the heuristic</th>
+                <th scope="col">Worse than the heuristic</th>
+                <th scope="col">Difference at B = {FULL_MID_BUDGET} (95% CI)</th>
+                <th scope="col">Difference at B = {fullBudget} (95% CI)</th>
+              </tr>
+            </thead>
+            {fullRuns.map((r) => (
+              <tbody>
+                <tr class="group">
+                  <th scope="colgroup" colspan="6">
+                    {r.label}
+                  </th>
+                </tr>
+                {fullModel.flatMap((s) =>
+                  fullMetrics.map((m) => {
+                    const v = r.vs("heuristic", s, m);
+                    const d = (c: Cell | null) =>
+                      c && c.diff !== null ? `${fmt(c.diff, metricFmt(m, true))} ± ${fmt(c.diffCi, metricFmt(m))}` : "n/a";
+                    return (
+                      <tr>
+                        <th scope="row">{r.a.label(s)}</th>
+                        <td>{metricMeta(m).label}</td>
+                        <td>{atBudgets(v.better).replace(/^at /, "")}</td>
+                        <td>{atBudgets(v.worse).replace(/^at /, "")}</td>
+                        <td class="num">{d(v.mid)}</td>
+                        <td class="num">{d(v.final)}</td>
+                      </tr>
+                    );
+                  }),
+                )}
+              </tbody>
+            ))}
+          </table>
+        </div>
+        <p class="muted small prose">
+          A budget counts as better (or worse) when the whole 95% confidence interval of the paired difference is below
+          (or above) zero.
+        </p>
+      </details>
+
+      {
+        fullPairs.length > 0 && (
+          <>
+            <h3 class="subhead">Learned variance against the hand-given prior</h3>
+            <details class="more more--table">
+              <summary>Table: each learned-variance score against its hand-prior version</summary>
+              <div class="table-wrap">
+                <table class="data">
+                  <caption>Paired comparison, learned-variance score minus hand-prior score (negative favours the learned variance)</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Comparison</th>
+                      <th scope="col">Metric</th>
+                      <th scope="col">Learned better</th>
+                      <th scope="col">Learned worse</th>
+                      <th scope="col">Difference at B = {FULL_MID_BUDGET} (95% CI)</th>
+                      <th scope="col">Difference at B = {fullBudget} (95% CI)</th>
+                    </tr>
+                  </thead>
+                  {fullRuns.map((r) => (
+                    <tbody>
+                      <tr class="group">
+                        <th scope="colgroup" colspan="6">
+                          {r.label}
+                        </th>
+                      </tr>
+                      {fullPairs.flatMap(([s, ref]) =>
+                        fullMetrics.map((m) => {
+                          const v = r.vs(ref, s, m);
+                          const d = (c: Cell | null) =>
+                            c && c.diff !== null ? `${fmt(c.diff, metricFmt(m, true))} ± ${fmt(c.diffCi, metricFmt(m))}` : "n/a";
+                          return (
+                            <tr>
+                              <th scope="row">
+                                {r.a.label(s)} − {r.a.label(ref).toLowerCase()}
+                              </th>
+                              <td>{metricMeta(m).label}</td>
+                              <td>{atBudgets(v.better).replace(/^at /, "")}</td>
+                              <td>{atBudgets(v.worse).replace(/^at /, "")}</td>
+                              <td class="num">{d(v.mid)}</td>
+                              <td class="num">{d(v.final)}</td>
+                            </tr>
+                          );
+                        }),
+                      )}
+                    </tbody>
+                  ))}
+                </table>
+              </div>
+            </details>
+          </>
+        )
+      }
+
+      {
+        fullRuns.some((r) => r.share("heuristic") !== null) && (
+          <details class="more more--table">
+            <summary>Table: how often each strategy pushed a least-pushed object</summary>
+            <div class="table-wrap">
+              <table class="data">
+                <caption>Share of picks (from the second experiment on) that pushed an object pushed the fewest times so far</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Strategy</th>
+                    {fullRuns.map((r) => (
+                      <th scope="col">{r.label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {FT.a.strategies.map((s) => (
+                    <tr>
+                      <th scope="row">{FT.a.label(s)}</th>
+                      {fullRuns.map((r) => (
+                        <td class="num">{fmt(r.share(s), { percent: true, digits: 0, unit: "%" })}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <p class="muted small prose">
+              The heuristic always pushes a least-pushed object, by construction. A share close to it means a strategy
+              mostly does what the heuristic does.
+            </p>
+          </details>
+        )
+      }
+
+      <div class="note caveat prose">
+        <p><strong>Limits.</strong></p>
+        <ul>
+          <li>
+            Where a model-based score beats the {HEURISTIC.toLowerCase()}, the margin is small, and the heuristic needs no
+            model at all. In every kind of scene here, pushing each object once is already a good plan, so these runs do
+            not test a setting where a learned sense of uncertainty would have to do better than that.
+          </li>
+          <li>
+            The hand-prior scores are given the training mass range in every run, including heavier objects, where no
+            true mass lies inside it. The learned-variance scores avoid that hand-given knowledge but do no better.
+          </li>
+          <li>
+            The learned variance failed one of its acceptance criteria (see the <a href="#logmass-check">next section</a>):
+            it is no better than a lookup table by push count.
+          </li>
+          <li>
+            The ensemble was trained once (one set of five members, on the training preset only), so variation between
+            training runs is not measured. Seeds here vary the scenes and the random choices, not the models.
+          </li>
+          {
+            FT.a.members && (
+              <li>
+                Ensemble members: {FT.a.members.map((m, k) => <>{k > 0 && ", "}<code>{m}</code></>)}.
+              </li>
+            )
+          }
+        </ul>
+      </div>
+      <Provenance section="active_learned_full" />
+    </section>
+
+    <!-- 5. Acceptance check of the learned variance --------------------------------------------- -->
+    <section class="section" id="logmass-check" aria-labelledby="lc-title">
+      <div class="prose">
+        <p class="eyebrow">Milestone 5, check</p>
+        <h2 id="lc-title">Check of the learned uncertainty</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> Before the full-size runs used it, was the model's learned uncertainty about mass honest, and was it better than a simple table?</p>
+        <p class="in-short">
+          <strong>In short:</strong>{" "}
+          {lcAccepted
+            ? "it passed every criterion."
+            : `it passed ${lcCriteria.length - lcFailed.length} of ${lcCriteria.length} criteria and failed ${lcFailed.length === 1 ? "one" : lcFailed.length}: the widths are honest, but no better than a lookup table indexed by how often each object was pushed.`}
+        </p>
+        <p>
+          The check runs on {formatNumber(lcScenes, { digits: 0 })} {lcSplit}, with no experiment choosing involved:
+          for each object it asks the ensemble for its log mass and how unsure it is, then compares that width with the
+          actual error. An honest width is about as large as the typical error (their ratio near 1), and a 90% range
+          should contain the truth about 90% of the time.
+        </p>
+        <ul>
+          <li>
+            <strong>Objects never pushed:</strong> predicted width {fmt(lcNever.std, { digits: 3 })} against an actual error
+            (root mean square) of {fmt(lcNever.rmse, { digits: 3 })}; the 90% range contains the truth{" "}
+            {fmt(lcNever.cov90, { percent: true, digits: 1, unit: "%" })} of the time.
+            {lcGroupPass("1") && " Honest by every criterion set for this group."}
+          </li>
+          <li>
+            <strong>Objects pushed at least once:</strong> width {fmt(lcPushed.std, { digits: 3 })} against an error of{" "}
+            {fmt(lcPushed.rmse, { digits: 3 })}; the 90% range contains the truth{" "}
+            {fmt(lcPushed.cov90, { percent: true, digits: 1, unit: "%" })} of the time.
+            {lcGroupPass("2") && " That passes the criteria set for this group, though the ranges are somewhat wider than needed."}
+          </li>
+          <li>
+            <strong>Against a simple table:</strong> the score used (the average negative log likelihood, lower is better) is{" "}
+            {fmt(lcNllHead, { digits: 3 })} for the ensemble and {fmt(lcNllLookup, { digits: 3 })} for a lookup table that
+            only knows how often each object was pushed. The ensemble does not beat the table, so this criterion failed. The
+            learned variance adds nothing measurable beyond knowing how often each object was pushed, which fits with the
+            learned-variance strategies ending close to the hand-prior ones.
+          </li>
+        </ul>
+      </div>
+      <details class="more more--table">
+        <summary>Table: every acceptance criterion</summary>
+        <div class="table-wrap">
+          <table class="data">
+            <caption>Acceptance criteria of the learned variance (on the ensemble)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Criterion</th>
+                <th scope="col">Value</th>
+                <th scope="col">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {lcCriteria.map((c) => (
+                <tr>
+                  <th scope="row"><code>{c.name}</code></th>
+                  <td class="num">{c.value}</td>
+                  <td>{c.pass ? PASS_TEXT(true) : <strong>{PASS_TEXT(false)}</strong>}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="muted small prose">
+          c is how many times the queried object was pushed in the context; c0 never, c1p at least once. "count-lookup"
+          is the lookup table by push count. The criteria are listed in <code>scripts/check_logmass_var.py</code>.
+        </p>
+      </details>
+      <details class="more more--table">
+        <summary>Table: predicted width and actual error by how often an object was pushed</summary>
+        <div class="table-wrap">
+          <table class="data">
+            <caption>Learned log-mass uncertainty of the ensemble, by group</caption>
+            <thead>
+              <tr>
+                <th scope="col">Group</th>
+                <th scope="col">Queries</th>
+                <th scope="col">Predicted width (std)</th>
+                <th scope="col">Actual error (RMSE)</th>
+                <th scope="col">50% range covers</th>
+                <th scope="col">90% range covers</th>
+                <th scope="col">NLL</th>
+              </tr>
+            </thead>
+            <tbody>
+              {LC_STRATA.map((g) => {
+                const v = lcStratum(g.key);
+                return (
+                  <tr>
+                    <th scope="row">{g.label}</th>
+                    <td class="num">{fmt(v.n, { digits: 0 })}</td>
+                    <td class="num">{fmt(v.std, { digits: 3 })}</td>
+                    <td class="num">{fmt(v.rmse, { digits: 3 })}</td>
+                    <td class="num">{fmt(v.cov50, { percent: true, digits: 1, unit: "%" })}</td>
+                    <td class="num">{fmt(v.cov90, { percent: true, digits: 1, unit: "%" })}</td>
+                    <td class="num">{fmt(v.nll, { digits: 3 })}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <Provenance section="logmass_check" />
+    </section>
+
     <!-- 4. Active, learned ensemble ----------------------------------------------------------- -->
     <section class="section" id="active-learned" aria-labelledby="learned-title">
       <div class="prose">
-        <p class="eyebrow">Milestone 5</p>
-        <h2 id="learned-title">Choosing experiments with the learned ensemble</h2>
+        <p class="eyebrow">Milestone 5, superseded</p>
+        <h2 id="learned-title">Earlier run: learned ensemble (superseded)</h2>
+        <div class="note caveat">
+          <p>
+            <strong>Superseded</strong> by the <a href="#active-full">full-size comparison</a> above. This earlier run
+            covered {sameUnitsText(learned)} of the training kind, with members that had no learned variance, and it
+            compared the corrected scores with the original spread-only ones. It is kept as the record of what that run
+            showed; its conclusions are consistent with the full-size runs.
+          </p>
+        </div>
+      </div>
+      <details class="more superseded">
+        <summary>Show the earlier run</summary>
+      <div class="prose">
+        <h3 class="subhead">Choosing experiments with the learned ensemble</h3>
         <p class="results-asks"><strong>What this section asks:</strong> The main question: with Curio's learned model, does choosing experiments beat random choice, and does it beat a simple rule?</p>
         {
           corrected.length > 0 && (
@@ -2106,14 +2758,28 @@ const SECTIONS = [
           }
         </ul>
       </div>
+      </details>
       <Provenance section="active_learned" />
     </section>
 
     <!-- 5. Learned ensemble out of distribution ----------------------------------------------- -->
     <section class="section" id="active-ood" aria-labelledby="ood-title">
       <div class="prose">
-        <p class="eyebrow">Milestone 5</p>
-        <h2 id="ood-title">Out of distribution</h2>
+        <p class="eyebrow">Milestone 5, superseded</p>
+        <h2 id="ood-title">Earlier runs: out of distribution (superseded)</h2>
+        <div class="note caveat">
+          <p>
+            <strong>Superseded</strong> by the <a href="#active-full">full-size comparison</a> above, which covers the same
+            four shifts with {countWord(FT.a.nUnits, "paired unit", "paired units")} each instead of{" "}
+            {joinWords(oodRuns.map((r) => r.a.nUnits).filter((n, i, xs) => xs.indexOf(n) === i).map((n) => formatNumber(n, { digits: 0 })))}.
+            These runs used the earlier members, without the learned variance. They are kept as the record.
+          </p>
+        </div>
+      </div>
+      <details class="more superseded">
+        <summary>Show the earlier runs</summary>
+      <div class="prose">
+        <h3 class="subhead">Out of distribution</h3>
         <p class="results-asks"><strong>What this section asks:</strong> Does the answer change on scenes unlike the ones the model was trained on?</p>
         <p class="in-short">
           <strong>In short:</strong> choosing still beats random early on{" "}
@@ -2324,6 +2990,7 @@ const SECTIONS = [
           </li>
         </ul>
       </div>
+      </details>
       <Provenance section="active_learned_ood" />
     </section>
 

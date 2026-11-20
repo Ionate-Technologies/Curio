@@ -35,11 +35,21 @@ const path = TOUR.slice(1);
         <div class="home-answer">
           <p class="home-answer__label">The answer so far: partly</p>
           <ul>
-            <li>Choosing which object to push beats pushing at random, for working out mass.</li>
+            <li>
+              Choosing which object to push beats pushing at random, for working out mass. This now holds at
+              the planned size, on ordinary scenes and on four kinds of unusual scene.
+            </li>
             <li>
               But the learned ways of choosing mostly do what a simple hand-written rule does ("push each
-              object once"), and only slightly better in some settings. That <Term id="learned-curiosity">learned curiosity</Term>
-              beats a simple rule is not shown.
+              object once"). The best of them beats the rule by a small margin on ordinary scenes and on two of
+              the four unusual kinds, ties it on one, and loses to it on heavier objects. So
+              <Term id="learned-curiosity">learned curiosity</Term> beats a simple rule only slightly, and not
+              everywhere.
+            </li>
+            <li>
+              Letting the model judge its own uncertainty, instead of handing it the range of masses, changed
+              almost nothing, and a check showed that uncertainty is no better than counting how often each
+              object was pushed.
             </li>
             <li>
               The first version of those learned choices did worse than random. The cause was found; the
@@ -104,8 +114,9 @@ const path = TOUR.slice(1);
           objects that were pushed and masses like those it trained on.
         </li>
         <li>
-          <strong>Partly done.</strong> Choosing experiments beats random choice, but has not been shown to
-          beat the simple rule "push each object once". Run at a smaller scale than planned.
+          <strong>Partly done.</strong> Run at the planned size. Choosing experiments beats random choice;
+          it beats the simple rule "push each object once" only by a small margin, and not on every kind of
+          scene.
         </li>
         <li>
           <strong>Not started</strong>, apart from this website: the write-up and the release of the trained

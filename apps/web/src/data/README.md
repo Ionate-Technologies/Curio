@@ -11,15 +11,20 @@ uv run python scripts/export_site_data.py --only results  # only results.json (a
 `results.json` is assembled from the eval JSON files under `results/` (gitignored local outputs)
 by copying values, never by re-typing them. The one computed addition is `paired_against` in the
 active-loop sections (see below). The current inputs are the defaults: `results/active/run2` for
-the fitted engine and `results/active_learned/run3_ind` for the learned ensemble, so the command
-that produced the current file is
+the fitted engine, `results/active_learned/run3_ind` for the learned ensemble,
+`results/active_learned/run4_ood_*` for its OOD runs, `results/active_learned/run5_{train,ood_*}`
+for the full-size comparison and `results/active_learned/logmass_check.json` for the variance-head
+check, so the command that produced the current file is
 
 ```bash
 uv run python scripts/export_site_data.py --only results --active-learned results/active_learned/run3_ind
 ```
 
 When a new active-loop run lands, pass its directory the same way (`--active-learned`,
-`--active-fitted`). The out-of-distribution runs of the learned loop default to
+`--active-fitted`). The full-size runs default to `results/active_learned/run5_train` and
+`run5_ood_{mass,friction,elasticity,objects}`; pass `--active-learned-full <dir>` (repeatable, a
+train-preset run required) to replace that list, and `--logmass-check <file>` for another check
+output. The out-of-distribution runs of the learned loop default to
 `results/active_learned/run4_ood_{mass,friction,elasticity,objects}`; pass
 `--active-learned-ood <dir>` (repeatable) to replace that list. A missing directory fails the
 export.
@@ -50,6 +55,8 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `active_fitted` | object | active loop with the fitted engine as the model |
 | `active_learned` | object | active loop with the learned ensemble as the model |
 | `active_learned_ood` | object | the same loop on the OOD presets, one run per preset |
+| `active_learned_full` | object | the full-size comparison (500 scenes x 5 seeds), train preset plus the OOD presets, members with the learned variance head |
+| `logmass_check` | object | acceptance check of the learned log-mass variance head |
 | `fit_engine` | object, optional | present only if `--fit-engine-json` files were given (currently absent) |
 
 ## `provenance`
@@ -68,12 +75,14 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `sections.m4.training_seed` | int or null | training seed of the context model |
 | `sections.m4.probe_split` | string | split the linear probes were fitted on |
 | `sections.active_fitted` / `sections.active_learned` | `{source, n_scenes, seeds: int[], n_units}` | scenes per seed, seed list and units (scene x seed) of the run; `source` lists `summary.json` and, when `paired_against` was computed, `rows.json` |
-| `sections.active_learned_ood` | `{source, runs: {preset: {source, n_scenes, seeds, n_units}}}` | `source` lists every run's files; `runs` has the same counts as above, per preset |
+| `sections.active_learned_ood` / `sections.active_learned_full` | `{source, runs: {preset: {source, n_scenes, seeds, n_units}}}` | `source` lists every run's files; `runs` has the same counts as above, per preset |
+| `sections.logmass_check` | `{source, n_scenes, split}` | the check's file, scenes and split |
 | `omitted` | {section: string} | sections that could not be sourced, with the reason |
 
 The models were trained once each (one training seed). The fitted-engine active-loop run uses one
-seed; the learned-ensemble run uses three (`seeds: [0, 1, 2]`). The planned comparison is 5 seeds
-x 500 scenes. Say this next to the numbers.
+seed; the older learned-ensemble runs use three (`seeds: [0, 1, 2]`, 200 scenes); the full-size
+runs (`active_learned_full`) use the planned 5 seeds x 500 scenes. Seeds vary scenes and loop
+choices, not the models. Say this next to the numbers.
 
 ## `baselines`
 
@@ -203,6 +212,8 @@ iterate over `strategies`.
 | `curves.<strategy>.<metric>` | array | one cell per budget, sorted |
 | `calibration` | object, learned only | see below |
 | `logmass_diagnostic_random` | array, optional | learned only, newer runs; see below |
+| `least_pushed_share` | {strategy: number}, optional | share of picks (budget >= 1) that pushed a least-pushed object (copied from `summary.json`; the heuristic is 1 by construction) |
+| `logmass_calibration` | object, optional | full-size runs: per strategy and round, calibration of the learned log-mass Gaussian on pushed and never-pushed objects (copied from `summary.json`) |
 | `paired_against` | object, optional | paired comparison with non-random references, computed from the run's `rows.json`; see below |
 
 A curve cell: `budget` (int), `mean`, `ci` (95% CI half-width), `n` (units), and when present
@@ -215,7 +226,9 @@ Metrics:
   property), `mass_rel` (relative mass error), `heldout@10`, `heldout@50` (px, held-out rollout
   error 10 / 50 frames in).
 - learned ensemble: `mass_rel`, `heldout@10`, `heldout@50` (from the model's own predicted
-  frame 0), `mass_spread` (across-member std of mass). No friction or elasticity: the learned
+  frame 0), `mass_spread` (across-member std of mass), and in the full-size runs
+  `mass_rel_learned` (relative error of exp of the mixture mean of log mass under the learned
+  variance). No friction or elasticity: the learned
   model has no explicit estimate of them.
 
 `logmass_diagnostic_random` (learned only, copied from the run's `summary.json`): one entry per
@@ -237,7 +250,29 @@ stays near zero while the error stays large.
 reference and `diff_ci` is 1.96 x the sample std of the per-unit differences / sqrt(n), the same
 statistic the run uses for its paired-with-random columns. The reference list is
 `PAIRED_REFERENCES` in the exporter (currently `heuristic`); a reference absent from the run is
-skipped, and the key is omitted when the run directory has no `rows.json`.
+skipped, and the key is omitted when the run directory has no `rows.json`. In
+`active_learned_full` it also holds the pairs in `PAIRED_PAIRS`: `info_gain.info_gain_learned`
+and `disagreement.disagreement_learned` (learned variance minus hand-given prior).
+
+## `active_learned_full`
+
+Same shape as `active_learned_ood` (`presets`, `runs.<preset>` with `shift`), except that the
+train preset is included (with `shift: []`) and required. Default runs:
+`results/active_learned/run5_train`, then `run5_ood_{mass,friction,elasticity,objects}`.
+
+## `logmass_check`
+
+Copied from `scripts/check_logmass_var.py --json` (ensemble numbers only; per-member tables are
+left out).
+
+| key | type | meaning |
+|---|---|---|
+| `source`, `members`, `split`, `n_scenes`, `budgets` | | the check's file and settings |
+| `accepted` | bool | every criterion passed |
+| `criteria[]` | array | `{name, pass, value}` as written by the check; a failed criterion is kept |
+| `strata.<c>` | object | `{n, std, rmse, ratio, z2, cov50, cov90, nll, ...}` per push-count stratum: `c0` never pushed, `c0_b0` no context, `c1_nu0`, `c1_nu1`, `c2`, `c3p`, `c1p` pushed at least once, `all` |
+| `c0_by_budget` | object | never-pushed std vs RMSE per context budget |
+| `nll_head`, `nll_lookup` | number | mean Gaussian NLL of the ensemble and of the push-count lookup table on the same rows |
 
 ## `active_learned_ood`
 
@@ -283,6 +318,11 @@ give), not with the level. Coverage below either target means over-confidence.
   The page must say that the members were trained on the train preset only, that the corrected
   scores' prior is still the training mass range (wrong for every object on `ood_mass`), and
   compare against the heuristic, not only against random.
+- `active_learned_full` is the headline active-learning result: 500 scenes x 5 seeds per
+  preset. The page must compare against the heuristic as well as random, say that the margin
+  over the heuristic is small and that the heuristic wins on `ood_mass`, show the
+  learned-variance vs prior pairs, and show `logmass_check` with its failed criterion. The
+  older `active_learned` and `active_learned_ood` sections are kept on the page as superseded.
 - `active_fitted` is 48 scenes, one seed.
 - Fitted-engine identifiability numbers are not in any results file yet, so there is no
   `fit_engine` section (see `provenance.omitted`).

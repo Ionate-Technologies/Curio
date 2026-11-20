@@ -9,24 +9,24 @@ scenes better, than one that experiments at random?** Everything is 2D, state-ba
 and small enough to run on a laptop CPU. Curio is an open research project by
 [Ionate Technologies](https://ionatetechnologies.com).
 
-**Status:** Milestones 1-4 are implemented and Milestone 5 has a partial result.
+**Status:** Milestones 1-4 are implemented and Milestone 5 has been run at its planned size.
 The playground, datasets (single- and multi-experiment) and baselines (constant velocity,
 oracle, fitted engine, MLP) are in; the graph dynamics model beats the MLP on every split,
 including the more-objects split; the context encoder plus impulse-response head passes the
 Milestone 4 gate at a budget of 10 experiments (see "Milestone 4 gate"). For Milestone 5, the
-first comparison with the learned ensemble (65 scenes, one seed, members sharing a warm start)
-was a negative result, traced to how ensemble disagreement was read on never-pushed objects.
-With corrected scores and independently trained members (200 scenes x 3 seeds, train preset),
-disagreement and information gain beat random on mass error and held-out rollout error over
-most budgets, but they largely reproduce the hand-written "push each object once" heuristic,
-and the original scores are still worse than random (see "Milestone 5: active-loop results").
-The same comparison on the four OOD presets (same members and scale) shows choosing experiments
-beating random on mass error early on every preset; against the heuristic, the corrected scores
-win by a small margin on higher friction and more objects, tie or lose on bouncier objects, and
-lose on heavier objects, where the model does not extrapolate and every strategy stays far from
-the true masses. So choosing experiments beats random choice; learned curiosity beating a simple
-rule is not shown. The full 5 seeds x 500 scenes comparison has not been run. The website
-(`apps/web`) is built but not deployed; the Milestone 6 write-up is not started.
+full-size comparison (500 scenes x 5 seeds per preset, the train preset and the four OOD
+presets, six strategies) shows choosing experiments beating random on mass error after a few
+experiments on every preset (on heavier objects the model-based scores fall behind random again
+by budget 10). Information gain beats the hand-written "push each object once"
+heuristic by a small margin on the train preset and on higher friction and more objects; on
+bouncier objects it ties the heuristic (the learned-variance version is slightly worse), and on
+heavier objects the heuristic wins while every strategy stays far from the true masses. Scores
+built on the ensemble's learned log-mass variance instead of a hand-given prior match the
+prior versions to within a fraction of a percentage point after ten experiments, and that variance failed one of its
+acceptance criteria: it is no better than a lookup table indexed by push count. So choosing
+experiments beats random choice; learned curiosity beats a simple rule only slightly and not
+everywhere (see "Milestone 5: active-loop results"). The ensemble was trained once. The website
+(`apps/web`) is built; the Milestone 6 write-up is not started.
 
 ## Quickstart
 
@@ -288,6 +288,8 @@ the effect directly.
 
 ### Rerun with independently trained members (`results/active_learned/run3_ind`)
 
+(Superseded by the full-size comparison below; kept as the record.)
+
 Each member repeats the whole lineage (graph dynamics, then context encoder, then
 impulse-response head) from scratch with its own seed and equal step budgets, with no shared
 checkpoint (`scripts/train_ensemble_member.py`). The comparison then runs all six strategies on
@@ -335,6 +337,8 @@ What it shows, and its limits:
 
 ### Out of distribution (`results/active_learned/run4_ood_*`)
 
+(Superseded by the full-size comparison below; kept as the record.)
+
 The same members, strategies and scale (200 scenes x 3 seeds), once per OOD preset
 (`ood_mass`, `ood_friction`, `ood_elasticity`, `ood_objects`; each moves one generator range
 outside the training one, see `curio/env/generator.py`). The members were trained on the train
@@ -376,6 +380,64 @@ heuristic, from `rows.json`):
 
 The fitted-engine result (`results/active/run2`) stands as it was: the heuristic beats random,
 and expected information roughly ties random.
+
+### Full-size comparison with a learned variance (`results/active_learned/run5_*`)
+
+The planned comparison: 500 scenes x 5 seeds (2500 paired units) per preset, budget 10, on the
+train preset and the four OOD presets. The members are the same five independent members as in
+run3 and run4, each with one more training stage: a learned log-mass variance head on the frozen
+member (stage 4 of `scripts/train_ensemble_member.py`, `configs/context_var.yaml`). Stage 4
+freezes everything else, so the four older strategies behave exactly as they would on the run3
+members. Two strategies are new: `disagreement_learned` and `info_gain_learned`, the corrected
+scores built on each member's learned predictive Gaussian of log-mass, with no prior variance
+handed in. The spread-only scores are not rerun. Each run took about 80 to 113 minutes of wall
+time with 54 or 94 workers (the worker count does not change results).
+
+Before the runs, the variance head was checked on its own (`scripts/check_logmass_var.py`, 500
+`multi_val` scenes, pass criteria written in the script's docstring).
+
+```bash
+# Stage 4 on each member (skips stages 1-3, which are already DONE)
+for s in 11 12 13 14 15; do
+  uv run python scripts/train_ensemble_member.py --seed $s --out runs/ens_ind/s$s --threads 5
+done
+
+# Acceptance check of the variance head
+uv run python scripts/check_logmass_var.py   --members runs/ens_ind/s11/ctx_var/last.pt,runs/ens_ind/s12/ctx_var/last.pt,runs/ens_ind/s13/ctx_var/last.pt,runs/ens_ind/s14/ctx_var/last.pt,runs/ens_ind/s15/ctx_var/last.pt   --split multi_val --scenes 500 --json results/active_learned/logmass_check.json
+
+# The comparison, once per preset
+for p in train ood_mass ood_friction ood_elasticity ood_objects; do
+  uv run python scripts/run_active_learned.py     --members runs/ens_ind/s11/ctx_var/last.pt,runs/ens_ind/s12/ctx_var/last.pt,runs/ens_ind/s13/ctx_var/last.pt,runs/ens_ind/s14/ctx_var/last.pt,runs/ens_ind/s15/ctx_var/last.pt     --preset $p --scenes 500 --budget 10 --seeds 0,1,2,3,4     --strategies random,heuristic,disagreement,info_gain,disagreement_learned,info_gain_learned     --workers 54 --out results/active_learned/run5_$p
+done
+
+# Site data: every learned-ensemble section, old and new, from the default directories
+uv run python scripts/export_site_data.py --only results --active-learned results/active_learned/run3_ind
+```
+
+What they show, and their limits (the site pairs every strategy with random and with the
+heuristic, and each learned-variance score with its prior version, from `rows.json`):
+
+- At budget 4 every strategy beats random on mass error on every preset.
+- Against the heuristic on mass error: on `train`, `info_gain` is better from budget 4 and
+  `info_gain_learned` from budget 3; on `ood_friction` both are better from budget 3, and on
+  `ood_objects` from budget 6 (`info_gain`) and 5 (`info_gain_learned`).
+  On `ood_elasticity`, `info_gain` ties the heuristic at most budgets and `info_gain_learned` is
+  slightly worse at every budget; disagreement is worse on that preset. On `ood_mass` every
+  model-based score is worse than the heuristic at almost every budget and ends slightly worse
+  than random; the heuristic has the lowest error, and every strategy plateaus far from the true
+  masses. Every margin in the model-based scores' favour is small.
+- The learned-variance scores match the prior versions closely (the paired differences in mass
+  error are a fraction of a percentage point at budget 10 on every preset; the largest gap at any
+  budget is `info_gain_learned` worse than `info_gain` on `ood_mass` after one experiment, and
+  it stays worse there at every budget). They push a least-pushed object even
+  more often than the prior versions (`least_pushed_share` in `summary.txt`).
+- The variance-head check (`logmass_check.json`, `accepted: false`) passes its calibration
+  criteria for never-pushed and pushed objects (pushed objects' 90% ranges are somewhat too
+  wide) but fails "val NLL <= count-lookup NLL + 0.02": the head is no better than a table
+  indexed by push count.
+- The ensemble was trained once, on the train preset only; seeds vary scenes and loop choices,
+  not the models. In every preset, pushing each object once is still close to the best plan, so
+  these runs do not test a setting where learned curiosity would have to beat it.
 
 ## Repository map
 
