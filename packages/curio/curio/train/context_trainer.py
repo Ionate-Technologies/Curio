@@ -31,10 +31,13 @@ y = log((dv_obs . J) / |J|^2) of the pushed object of each target experiment (ex
 self-supervision from motion: frame 0 is recorded after the impulse and before any physics
 step, so dv_obs = J / m up to ~1e-5). Batches are unchanged: k ~ U{0..k_max} context
 experiments, so ~27% of queries are objects never pushed in their context (a third of them with
-no context at all) and the rest pushed 1..10 times. Validation is `validate_logmass` and
-`best.pt` the lowest `lm_nll`. With `var_weight > 0` and `var_only: false` the term is added to
-the stage-3 loss instead; the detaches inside `LatentDynamics.logmass_head` keep it off the
-backbone.
+no context at all) and the rest pushed 1..10 times. The head's inputs besides z are the push
+counts and measurement-quality features of the context (`latent_dynamics.logmass_inputs`); the
+proximity features need every frame, so they come from `MultiTensors.proximity` (observed
+positions and sizes only, not the engine's contact labels), computed once per split.
+Validation is `validate_logmass` and `best.pt` the lowest `lm_nll`. With `var_weight > 0` and
+`var_only: false` the term is added to the stage-3 loss instead; the detaches inside
+`LatentDynamics.logmass_head` keep it off the backbone.
 """
 
 from __future__ import annotations
@@ -52,8 +55,8 @@ from torch import nn
 
 from curio.env.scene import MAX_OBJ
 from curio.models.base import STATE_DIM, rollout_states
-from curio.models.context_encoder import ContextEncoder, push_counts
-from curio.models.latent_dynamics import LatentDynamics
+from curio.models.context_encoder import ContextEncoder
+from curio.models.latent_dynamics import LatentDynamics, experiment_proximity, logmass_inputs
 from curio.train.features import action_features, history_windows
 from curio.train.trainer import (
     TrainConfig,
@@ -119,6 +122,21 @@ class MultiTensors:
     provenance: dict[str, Any]
     frame_feats: torch.Tensor | None = None
     _pre: tuple[torch.Tensor, torch.Tensor] | None = None
+    _proximity: torch.Tensor | None = None
+
+    def proximity(self, chunk: int = 50) -> torch.Tensor:
+        """[N, E, MAX_OBJ] bool `experiment_proximity` of every experiment, computed once.
+        Derived from `obs` only (positions and sizes), never from the engine's `contacts` labels,
+        which `from_multi` does not copy. WHY cached: the log-mass head's proximity features
+        need every frame, but the context batches carry only frame 0 when frame features are
+        cached (`cache_frame_features`)."""
+        if self._proximity is None:
+            parts = [
+                experiment_proximity(self.obs[lo : lo + chunk], self.mask[lo : lo + chunk])
+                for lo in range(0, len(self), chunk)
+            ]
+            self._proximity = torch.cat(parts)
+        return self._proximity
 
     def pre_velocity(self) -> tuple[torch.Tensor, torch.Tensor]:
         """(v_pre [N, MAX_OBJ, 2], has_pre [N, MAX_OBJ] bool): each object's PRE-impulse velocity.
@@ -192,6 +210,7 @@ class ContextBatch:
     tgt_pre: torch.Tensor  # [S*w, MAX_OBJ, 8] target's frame 0 with pre-impulse velocities
     tgt_v0: torch.Tensor  # [S*w, MAX_OBJ, 2] target's observed (post-impulse) frame-0 velocity
     imp_valid: torch.Tensor  # [S*w] bool: the pushed object's pre-impulse velocity is known
+    ctx_proximity: torch.Tensor | None = None  # [S, k_max, MAX_OBJ] `experiment_proximity`
 
 
 def pre_impulse_frame(
@@ -254,7 +273,8 @@ def logmass_terms(
     = -log m to ~1e-5), `ell`/`lv` the head's mean of log inverse mass and log-variance, `nll`
     0.5 * (lv + (y - ell)^2 / exp(lv)) (Gaussian NLL without its constant), `ok` = valid and
     r > 1e-3 (log needs r > 0), `c` the queried object's push count in the context and `n_u` its
-    count of unpushed context experiments (from `counts` [n, O, 3] = `push_counts`).
+    count of unpushed context experiments (from `counts` [n, O, >= 3] = `logmass_inputs`, whose
+    first 3 columns are `push_counts`).
 
     WHY in log space: along J, u = dv_obs . J/|J| = |J| exp(l) is lognormal when l ~ N(ell, s^2),
     so the Gaussian density of y is the exact likelihood of the observed velocity change up to a
@@ -295,8 +315,9 @@ def logmass_nll(
     """(mean Gaussian NLL over usable rows, per-row terms of `logmass_terms`).
 
     Shapes: pre [n, O, 8] (pre-impulse frame), action [n, 3], v0 [n, O, 2] (observed frame-0
-    velocity), z [n, O, z_dim], counts [n, O, 3], valid [n] bool. A plain Gaussian NLL, not
-    beta-NLL: the mean it could starve is detached (only the small offset is trained here)."""
+    velocity), z [n, O, z_dim], counts [n, O, >= 3] (`logmass_inputs`), valid [n] bool. A plain
+    Gaussian NLL, not beta-NLL: the mean it could starve is detached (only the small offset is
+    trained here)."""
     t = logmass_terms(model, pre, action, v0, z, counts, valid, mean_offset)
     w = t["ok"].to(t["nll"].dtype)
     return (t["nll"] * w).sum() / w.sum().clamp(min=1.0), t
@@ -340,8 +361,11 @@ def sample_context_batch(
     history: int,
     k_roll: int,
     ablate: bool = False,
+    with_proximity: bool = False,
 ) -> ContextBatch:
-    """Random scenes, a random context of size k in {0..k_max} and DIFFERENT target experiments."""
+    """Random scenes, a random context of size k in {0..k_max} and DIFFERENT target experiments.
+    `with_proximity` adds the context experiments' cached `MultiTensors.proximity` (the
+    log-mass head's inputs need them)."""
     n_exp, t_len = int(data.obs.shape[1]), int(data.obs.shape[2])
     if k_max + windows_per_scene > n_exp:
         raise ValueError(f"k_max + windows_per_scene must be <= {n_exp} experiments")
@@ -369,6 +393,7 @@ def sample_context_batch(
     cached = data.frame_feats is not None
     ctx_obs = data.obs[:, :, :1] if cached else data.obs  # only frame 0 is read with a cache
     tgt_pre, imp_valid = pre_impulse_frame(data, w_rows, tgt.reshape(-1))
+    proximity = data.proximity()[rows[:, None], ctx_idx] if with_proximity else None
     return ContextBatch(
         ctx_obs=ctx_obs[rows[:, None], ctx_idx],
         ctx_action=data.action[rows[:, None], ctx_idx],
@@ -381,6 +406,7 @@ def sample_context_batch(
         tgt_pre=tgt_pre,
         tgt_v0=tgt_obs[:, 0, :, 2:4],
         imp_valid=imp_valid,
+        ctx_proximity=proximity,
     )
 
 
@@ -534,7 +560,12 @@ def logmass_queries(
     rows = torch.arange(n).repeat_interleave(w)
     exps = torch.tensor(targets).repeat(n)
     pre, ok = pre_impulse_frame(data, rows, exps)
-    counts = push_counts(data.action[:, :budget], data.mask)
+    counts = logmass_inputs(
+        data.obs[:, :budget, :1],
+        data.action[:, :budget],
+        data.mask,
+        proximity=data.proximity()[:, :budget],
+    )
     act = data.action[rows, exps]
     t = logmass_terms(
         model, pre, act, data.obs[rows, exps, 0, :, 2:4], z[rows], counts[rows], ok, mean_offset
@@ -713,6 +744,7 @@ def train_context(
                 history,
                 k_roll,
                 ccfg.ablate_context,
+                with_proximity=var_on,
             )
             wb = cb.windows
             wb.history = add_state_noise(wb.history, wb.mask, cfg.noise_pos, cfg.noise_vel, gen)
@@ -738,8 +770,11 @@ def train_context(
                 imp_losses.append(float(l_imp.detach()))
                 loss = loss + ccfg.impulse_weight * l_imp
             if var_on:
-                # Input feature, not a label: how often each object was pushed in the context.
-                counts = push_counts(cb.ctx_action, cb.mask, cb.ctx_mask)
+                # Input features, not labels: how often and how well each object was measured
+                # in the context (push counts + measurement quality, `logmass_inputs`).
+                counts = logmass_inputs(
+                    cb.ctx_obs[:, :, :1], cb.ctx_action, cb.mask, cb.ctx_mask, cb.ctx_proximity
+                )
                 counts = counts.repeat_interleave(ccfg.windows_per_scene, dim=0)
                 l_var, terms = logmass_nll(
                     model,

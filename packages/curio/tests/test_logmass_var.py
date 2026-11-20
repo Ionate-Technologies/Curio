@@ -25,7 +25,14 @@ from curio.env.generator import RANGES, generate_scene
 from curio.env.scene import MAX_OBJ, MAX_STATIC, OBS_DIM
 from curio.eval.calibration import logmass_interval_sums
 from curio.models.context_encoder import ContextEncoder, push_counts
-from curio.models.latent_dynamics import LV_MAX, LV_MIN, LatentDynamics
+from curio.models.latent_dynamics import (
+    LOGMASS_QUALITY_FEATURES,
+    LV_MAX,
+    LV_MIN,
+    LatentDynamics,
+    experiment_proximity,
+    logmass_inputs,
+)
 from curio.train.context_trainer import (
     ContextConfig,
     infer_z_budget,
@@ -47,11 +54,13 @@ TINY = {
 }
 
 
-def var_member(seed: int, mass_slope: float = 0.3, var_scale: float = 0.0) -> LatentDynamics:
+def var_member(
+    seed: int, mass_slope: float = 0.3, var_scale: float = 0.0, features: str = "counts"
+) -> LatentDynamics:
     """A tiny member with both heads; `var_scale` != 0 randomises the variance head's last
     layer so it is not at its init."""
     torch.manual_seed(seed)
-    m = LatentDynamics(**TINY, impulse_head=True, logmass_var_head=True)
+    m = LatentDynamics(**TINY, impulse_head=True, logmass_var_head=True, logmass_features=features)
     with torch.no_grad():
         m.inv_mass_head.weight.normal_(0.0, mass_slope)
         m.inv_mass_head.bias.fill_(0.1)
@@ -211,9 +220,10 @@ def stage3() -> tuple[LatentDynamics, object, object]:
     return m, train, val
 
 
-def test_frozen_stage_learns_wide_unpushed_narrow_pushed(stage3) -> None:
+@pytest.mark.parametrize("features", ["counts", "quality"])
+def test_frozen_stage_learns_wide_unpushed_narrow_pushed(stage3, features: str) -> None:
     base, train, val = stage3
-    m = LatentDynamics(**base.hparams(), logmass_var_head=True)
+    m = LatentDynamics(**base.hparams(), logmass_var_head=True, logmass_features=features)
     res = m.load_state_dict(base.state_dict(), strict=False)
     assert all(k.startswith("logmass_var_net.") for k in res.missing_keys)
     before = {k: v.clone() for k, v in m.state_dict().items()}
@@ -290,8 +300,9 @@ def test_old_members_fail_clearly_and_mix_rejected(scene) -> None:
         LatentEnsembleEngine([plain_member(0), var_member(1)])
 
 
-def test_total_variance_and_belief_fields(scene) -> None:
-    eng = LatentEnsembleEngine([var_member(s, var_scale=0.5) for s in range(3)])
+@pytest.mark.parametrize("features", ["counts", "quality"])
+def test_total_variance_and_belief_fields(scene, features: str) -> None:
+    eng = LatentEnsembleEngine([var_member(s, var_scale=0.5, features=features) for s in range(3)])
     assert eng.has_logmass_var
     acts = heldout_actions_for(scene.seed, 2, scene.n_objects)
     m = observe_scene(scene)["mask"]
@@ -307,8 +318,9 @@ def test_total_variance_and_belief_fields(scene) -> None:
         assert ctx.belief.logmass_mean.shape == ctx.belief.mass.shape
 
 
-def test_learned_strategies_score(scene) -> None:
-    eng = LatentEnsembleEngine([var_member(s, var_scale=0.5) for s in range(2)])
+@pytest.mark.parametrize("features", ["counts", "quality"])
+def test_learned_strategies_score(scene, features: str) -> None:
+    eng = LatentEnsembleEngine([var_member(s, var_scale=0.5, features=features) for s in range(2)])
     acts = heldout_actions_for(scene.seed, 6, scene.n_objects)
     ctx = context_for(scene, eng, acts[:1])
     dis = LearnedDisagreementStrategy(secondary_weight=0.0)
@@ -440,3 +452,99 @@ def test_check_script_within_cell_spearman_and_mean_error_var() -> None:
     torch.testing.assert_close(
         chk.ensemble_mean_error_var(mu, var), np.maximum((y - mu.mean(0)) ** 2, math.exp(LV_MIN))
     )
+
+
+# --- measurement-quality inputs (logmass_features="quality") ------------------------------------
+
+
+def test_quality_head_kwargs_and_inputs(tmp_path: Path) -> None:
+    old = var_member(0)
+    assert old.logmass_features == "counts" and "logmass_features" not in old.hparams()
+    q = var_member(0, var_scale=0.5, features="quality")
+    assert q.hparams()["logmass_features"] == "quality"
+    save_checkpoint(tmp_path / "q.pt", q, name="q", config={}, provenance={}, step=0, val={})
+    loaded, _ = load_checkpoint(tmp_path / "q.pt")
+    assert loaded.logmass_features == "quality"
+    z = torch.randn(1, MAX_OBJ, q.z_dim)
+    obs = torch.rand(1, MAX_OBJ, OBS_DIM)
+    full = torch.rand(1, MAX_OBJ, 3 + LOGMASS_QUALITY_FEATURES)
+    torch.testing.assert_close(loaded.logmass_head(z, obs, full), q.logmass_head(z, obs, full))
+    with pytest.raises(ValueError, match="logmass_inputs"):
+        q.logmass_head(z, obs, full[..., :3])
+    # a "counts" head reads only the first 3 columns, so it accepts either input
+    torch.testing.assert_close(
+        old.logmass_head(z, obs, full), old.logmass_head(z, obs, full[..., :3])
+    )
+    # the quality columns change a quality head's output
+    other = full.clone()
+    other[..., 3:] += 1.0
+    assert not torch.equal(q.logmass_head(z, obs, full)[1], q.logmass_head(z, obs, other)[1])
+    with pytest.raises(ValueError, match="logmass_features"):
+        LatentDynamics(**TINY, impulse_head=True, logmass_var_head=True, logmass_features="x")
+
+
+def _push_obs(
+    v_pre: torch.Tensor, pushes: list[tuple[int, float, float]], inv_m: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Frame-0 observations [1, E, 1, MAX_OBJ, 8] and actions [1, E, 3] of experiments that push
+    object `obj` with impulse magnitude `mag` at angle `ang`: every object starts at `v_pre`
+    [MAX_OBJ, 2] and the pushed one gains J * inv_m. Objects are far apart."""
+    obs, act = [], []
+    for obj, ang, mag in pushes:
+        f = torch.zeros(MAX_OBJ, OBS_DIM)
+        f[:, 0] = torch.arange(MAX_OBJ) * 100.0
+        f[:, 2:4] = v_pre
+        f[:, 7] = 10.0
+        f[obj, 2] += mag * math.cos(ang) * inv_m
+        f[obj, 3] += mag * math.sin(ang) * inv_m
+        obs.append(f)
+        act.append(torch.tensor([float(obj), ang, mag]))
+    return torch.stack(obs)[None, :, None], torch.stack(act)[None]
+
+
+def test_logmass_inputs_quality_features() -> None:
+    mask = torch.zeros(1, MAX_OBJ, dtype=torch.bool)
+    mask[0, :3] = True
+    v_pre = torch.zeros(MAX_OBJ, 2)
+    v_pre[0] = torch.tensor([30.0, -20.0])
+    # pushed twice in different directions, with an unpushed reference: exact evidence
+    obs, act = _push_obs(v_pre, [(0, 0.3, 400.0), (0, 2.0, 200.0), (1, 0.0, 300.0)], 0.8)
+    x = logmass_inputs(obs, act, mask)
+    assert x.shape == (1, MAX_OBJ, 3 + LOGMASS_QUALITY_FEATURES)
+    torch.testing.assert_close(x[..., :3], push_counts(act, mask))
+    q = x[0, 0, 3:]
+    assert q[0] == pytest.approx(0.5 * (math.log(400 / 500) + math.log(200 / 500)), abs=1e-5)
+    assert q[1] == pytest.approx(0.0, abs=1e-4)  # launch exactly along J
+    assert q[2] == pytest.approx(0.0, abs=1e-3)  # both pushes give the same mass
+    assert q[5] == pytest.approx(math.log(3.0))
+    assert torch.all(x[0, 3:, 3:] == 0)  # padded slots
+    # the same two pushes with NO unpushed reference: the moving start shows up as launch
+    # misalignment and as a spread between the two pushes
+    obs2, act2 = obs[:, :2], act[:, :2]
+    q2 = logmass_inputs(obs2, act2, mask)[0, 0, 3:]
+    assert q2[1] > 0.05 and q2[2] > 0.05
+    # one push: no spread is defined
+    assert logmass_inputs(obs[:, :1], act[:, :1], mask)[0, 0, 3 + 2] == 0.0
+    # no experiment: counts 0, quality 0 except the object count
+    e0 = logmass_inputs(obs[:, :0], act[:, :0], mask)
+    assert torch.all(e0[0, :, :8] == 0) and e0[0, 0, 8] == pytest.approx(math.log(3.0))
+    # masked experiments count as absent
+    em = torch.tensor([[True, True, False]])
+    torch.testing.assert_close(logmass_inputs(obs, act, mask, em), logmass_inputs(obs2, act2, mask))
+
+
+def test_experiment_proximity_and_cached_proximity() -> None:
+    mask = torch.zeros(1, MAX_OBJ, dtype=torch.bool)
+    mask[0, :3] = True
+    obs = torch.zeros(1, 2, 5, MAX_OBJ, OBS_DIM)
+    obs[..., 0] = torch.arange(MAX_OBJ, dtype=torch.float32) * 100.0
+    obs[..., 7] = 10.0
+    obs[0, 1, 3, 1, 0] = 21.0  # experiment 1, frame 3: object 1 within 2 px of object 0
+    obs[0, 0, 2, 4, 0] = 1.0  # padded slot 4 overlaps object 0: must not count
+    c = experiment_proximity(obs, mask)
+    assert c[0].tolist() == [[False] * MAX_OBJ, [True, True] + [False] * 4]
+    act = torch.tensor([[[0.0, 0.0, 300.0], [1.0, 0.0, 300.0]]])
+    full = logmass_inputs(obs, act, mask)
+    torch.testing.assert_close(full, logmass_inputs(obs[:, :, :1], act, mask, proximity=c))
+    # object 1 touched something in its pushed experiment; object 0 in its unpushed one
+    assert full[0, 1, 3 + 3] == 1.0 and full[0, 0, 3 + 4] == 1.0 and full[0, 0, 3 + 3] == 0.0

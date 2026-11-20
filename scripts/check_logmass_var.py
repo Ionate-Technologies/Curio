@@ -25,7 +25,14 @@ opposite errors at different b away). Diagnostic for the ensemble: the same tabl
 variance of the MIXTURE MEAN's error, max(mean_k var_k - Var_k mu_k, floor) (see
 `ensemble_mean_error_var`), next to the specified total variance. Baseline:
 a count lookup (per (min(c, 3), n_u > 0, b = 0) stratum, the empirical residual variance of
-the same mean on --lookup-scenes train scenes); the head should match or beat it. Regression:
+the same mean on --lookup-scenes train scenes); the head should match or beat it. Both sides
+are fitted on train scenes and scored on the same val rows. For the ensemble the lookup goes
+through the SAME aggregation as the heads: each member's own lookup in place of its head's
+variance, then mean_k var_k + Var_k mu_k. WHY: a lookup fitted directly on the mixture mean's
+residuals (reported as `nll_lookup_mixture_mean`) skips that rule, and the rule double counts
+the members' disagreement for a noise-free target (`ensemble_mean_error_var`); on pushed
+objects that disagreement is about as large as the error, so that comparison measures the
+aggregation rule, not whether the head knows more than the counts. Regression:
 max |mass_estimate| difference against the stage-3 checkpoint each member was warm-started from
 (read from its config; `--baselines` overrides) must be exactly 0.
 
@@ -217,8 +224,10 @@ def evaluate(
     n_u: np.ndarray,
     b: np.ndarray,
     ok: np.ndarray,
-    lookup: dict[int, float],
+    lookup_var: np.ndarray,
 ) -> dict[str, Any]:
+    """Calibration tables of N(mean, var), plus its NLL next to the count lookup's N(mean,
+    lookup_var) on the same rows (`lookup_var` per row, NaN where the lookup has no cell)."""
     out: dict[str, Any] = {}
     for name, sel in strata_masks(c, n_u, b).items():
         out[name] = score(y, mean, var, truth, sel & ok)
@@ -234,8 +243,7 @@ def evaluate(
         np.sqrt(var[c0]), y[c0] - mean[c0], key[c0]
     )
     out["c0_by_budget"] = per_budget_c0(y, mean, var, c, b, ok)
-    key = lookup_key(c, n_u, b)
-    lv = np.array([lookup.get(int(k), np.nan) for k in key])
+    lv = lookup_var
     use = ok & np.isfinite(lv)
     r2 = (y - mean) ** 2
     out["nll_lookup"] = float(np.mean(0.5 * (LOG_2PI + np.log(lv[use])) + r2[use] / (2 * lv[use])))
@@ -251,6 +259,13 @@ def fit_lookup(t: dict[str, np.ndarray]) -> dict[int, float]:
     key = lookup_key(t["c"], t["n_u"], t["b"])
     r2 = (t["y"] - t["ell"]) ** 2
     return {int(k): float(r2[ok & (key == k)].mean()) for k in np.unique(key[ok])}
+
+
+def lookup_rows(
+    lookup: dict[int, float], c: np.ndarray, n_u: np.ndarray, b: np.ndarray
+) -> np.ndarray:
+    """Per row: the lookup variance of its count stratum (NaN for a stratum unseen on train)."""
+    return np.array([lookup.get(int(k), np.nan) for k in lookup_key(c, n_u, b)])
 
 
 def criteria(ens: dict[str, Any], max_mass_diff: float | None) -> list[tuple[str, bool, str]]:
@@ -375,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     del raw_val, raw_tr
 
     per_member: list[dict[str, Any]] = []
-    ells, variances, tr_ells = [], [], []
+    ells, variances, tr_ells, lookup_vars = [], [], [], []
     ref: dict[str, np.ndarray] | None = None
     tr_ref: dict[str, np.ndarray] | None = None
     max_diff: float | None = 0.0
@@ -399,7 +414,9 @@ def main(argv: list[str] | None = None) -> int:
         truth = -np.log(hidden[t["scene"], t["obj"], 0].astype(np.float64))
         ok = t["ok"].astype(bool)
         var = np.exp(t["lv"])
-        res = evaluate(t["y"], t["ell"], var, truth, t["c"], t["n_u"], t["b"], ok, lookup)
+        lk = lookup_rows(lookup, t["c"], t["n_u"], t["b"])
+        lookup_vars.append(lk)
+        res = evaluate(t["y"], t["ell"], var, truth, t["c"], t["n_u"], t["b"], ok, lk)
         # Regression: the stage-3 checkpoint this member continues gives the same masses.
         if baselines is None:
             base = ckpt.get("config", {}).get("context", {}).get("warm_start")
@@ -441,10 +458,20 @@ def main(argv: list[str] | None = None) -> int:
     tot = v.mean(0) + e.var(0)
     truth = -np.log(hidden[ref["scene"], ref["obj"], 0].astype(np.float64))
     ok = ref["ok"].astype(bool)
-    # Ensemble lookup baseline: the per-stratum residual variance of the mixture mean on train.
+    # Ensemble lookup baseline: each member's train-fitted lookup through the same total-variance
+    # rule as the heads (see the module docstring for why).
+    lk_tot = np.stack(lookup_vars).mean(0) + e.var(0)
+    ens = evaluate(ref["y"], mean, tot, truth, ref["c"], ref["n_u"], ref["b"], ok, lk_tot)
+    # Diagnostic only: a lookup fitted on the mixture mean's own train residuals (no rule).
     assert tr_ref is not None
-    lookup = fit_lookup({**tr_ref, "ell": np.stack(tr_ells).mean(0)})
-    ens = evaluate(ref["y"], mean, tot, truth, ref["c"], ref["n_u"], ref["b"], ok, lookup)
+    lk_mix = lookup_rows(
+        fit_lookup({**tr_ref, "ell": np.stack(tr_ells).mean(0)}), ref["c"], ref["n_u"], ref["b"]
+    )
+    use = ok & np.isfinite(lk_mix)
+    r2 = (ref["y"] - mean) ** 2
+    ens["nll_lookup_mixture_mean"] = float(
+        np.mean(0.5 * (LOG_2PI + np.log(lk_mix[use])) + r2[use] / (2 * lk_mix[use]))
+    )
     ens["std_alea_c0"] = float(np.sqrt(v.mean(0))[ok & (ref["c"] == 0)].mean())
     ens["std_epi_c0"] = float(np.sqrt(e.var(0))[ok & (ref["c"] == 0)].mean())
     ens["std_alea_c1p"] = float(np.sqrt(v.mean(0))[ok & (ref["c"] >= 1)].mean())
@@ -455,6 +482,10 @@ def main(argv: list[str] | None = None) -> int:
         f"std split: c0 heads {ens['std_alea_c0']:.4f} members {ens['std_epi_c0']:.4f}; "
         f"c1p heads {ens['std_alea_c1p']:.4f} members {ens['std_epi_c1p']:.4f}"
     )
+    print(
+        f"diagnostic: count lookup fitted on the mixture mean's train residuals (no total-variance "
+        f"rule) NLL {ens['nll_lookup_mixture_mean']:.4f}"
+    )
     mean_err = evaluate(
         ref["y"],
         mean,
@@ -464,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         ref["n_u"],
         ref["b"],
         ok,
-        lookup,
+        lk_mix,
     )
     print(f"\n== diagnostic, ensemble K={len(members)}: variance of the mixture mean's error ==")
     print(table(mean_err))

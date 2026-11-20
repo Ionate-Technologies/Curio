@@ -49,9 +49,8 @@ import torch
 
 from curio.active.engines import EXPERIMENT_KEYS, Experiment
 from curio.env.generator import RANGES
-from curio.env.scene import MAX_OBJ
-from curio.models.context_encoder import push_counts
-from curio.models.latent_dynamics import LatentDynamics
+from curio.env.scene import MAX_OBJ, OBS_DIM
+from curio.models.latent_dynamics import LatentDynamics, logmass_inputs
 
 NO_VAR_HEAD_MESSAGE: str = (
     "strategy needs members with a learned log-mass variance head (logmass_var_head=True); "
@@ -219,9 +218,11 @@ class LatentEnsembleEngine:
         if self.has_logmass_var:
             if exps:
                 acts = _t(np.stack([np.asarray(e["action"]) for e in exps]))[None]
+                e_obs = _t(np.stack([np.asarray(e["obs"]) for e in exps]))[None]
             else:
                 acts = torch.zeros(1, 0, 3)
-            counts = push_counts(acts, _t(m, torch.bool)[None])
+                e_obs = torch.zeros(1, 0, 1, MAX_OBJ, OBS_DIM)
+            counts = logmass_inputs(e_obs, acts, _t(m, torch.bool)[None])
             dists = [
                 mem.logmass_dist(z, obs, counts) for mem, z in zip(self.members, zs, strict=True)
             ]
@@ -451,7 +452,7 @@ class LatentEnsembleEngine:
         obs, act, mk = self._after_inputs(belief, imagined_obs, actions, None)
         st = _t(statics)[None].expand(n, -1, -1)
         sm = _t(static_mask, torch.bool)[None].expand(n, -1)
-        counts = push_counts(act, mk)
+        counts = logmass_inputs(obs, act, mk)
         means, variances = [], []
         for mem in self.members:
             z = mem.infer_z(obs, act, st, mk, sm)

@@ -1,8 +1,8 @@
 # Stage 4 of an ensemble member: a LEARNED predictive variance of log-mass per member.
 # Continues a stage-3 member (configs/context_impulse.yaml) and trains ONLY the new head
-# `logmass_var_net` (a ~600-parameter MLP on [z, shape, size, push counts]); the encoder, the
-# dynamics and the mass head are frozen, so every old strategy gives identical numbers on the
-# result. Loss: Gaussian NLL of the observed log inverse mass of each target experiment's pushed
+# `logmass_var_net` (a ~700-parameter MLP on [z, shape, size, push counts, measurement-quality
+# features]); the encoder, the dynamics and the mass head are frozen, so every old strategy
+# gives identical numbers on the result. Loss: Gaussian NLL of the observed log inverse mass of each target experiment's pushed
 # object, log((dv_obs . J) / |J|^2), label-free (curio.train.context_trainer.logmass_nll).
 #   uv run python scripts/train_context.py --config configs/context_var.yaml \
 #       --out runs/ens_ind/s11/ctx_var --seed 11 \
@@ -24,6 +24,13 @@ model:
     frame_stride: 4
   impulse_head: true
   logmass_var_head: true
+  # "quality": the head also reads how WELL each object was measured in its context (impulse
+  # size, launch misalignment, spread between pushes, observed proximity to other objects,
+  # object count; see curio.models.latent_dynamics.LOGMASS_QUALITY_FEATURES). "counts" was the
+  # first version (runs/ens_ind/sXX/ctx_var_v1): it knew how often an object was pushed but not
+  # which pushed objects were harder; "quality" lowers every member's validation NLL by
+  # 0.03-0.06 (scripts/check_logmass_var.py).
+  logmass_features: quality
 
 data:
   dir: data

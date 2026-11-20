@@ -17,7 +17,8 @@ Public API for the active loop:
     post, states = model.predict_experiment(pre_obs, statics, action, n_steps, mask, static_mask, z)
     mass = model.mass_estimate(z, obs)                         # [B, MAX_OBJ] believed mass
     # with logmass_var_head=True: each member's own predictive distribution of log-mass
-    mean_logm, var_logm = model.logmass_dist(z, obs, push_counts(actions, mask))  # [B, O] each
+    inputs = logmass_inputs(experiments_obs, actions, mask)   # counts + measurement quality
+    mean_logm, var_logm = model.logmass_dist(z, obs, inputs)  # [B, O] each
 
 Impulse-response head (`impulse_head=True`). Frame 0 of every experiment is recorded AFTER the
 impulse, so the plain dynamics model never has to know a mass: the pushed object's launch
@@ -36,9 +37,18 @@ Learned log-mass variance head (`logmass_var_head=True`, needs the impulse head)
 head above is a regressor: on an object that was never pushed every member reads the same
 population-average mass, so the across-member spread is ~0 exactly where the error is largest.
 This head gives each member its OWN predictive distribution of log-mass, N(-ell, s^2), from
-[z, shape, size, log1p(times pushed), has-reference] (`logmass_count_features`). It
-is trained label-free (`context_trainer.logmass_nll`) by the Gaussian likelihood of the
-observed launch-velocity change of held-out target experiments,
+[z, shape, size, log1p(times pushed), has-reference] (`logmass_count_features`) and, with
+`logmass_features="quality"`, how well each object was measured (`LOGMASS_QUALITY_FEATURES`).
+WHY the second set: with counts only, the head knew how often an object was pushed but could
+not tell apart two objects pushed equally often (scripts/check_logmass_var.py). On the five
+members it improves every member's validation NLL and puts each one ahead of its own
+push-count lookup table, and so does the ensemble when both go through the same total-variance
+rule (results/active_learned/logmass_check.json). A lookup fitted directly on the mixture mean's
+residuals still scores better, because that rule double counts member disagreement for a
+noise-free target (see `ensemble_mean_error_var` in that script). Checkpoints without
+the `logmass_features` kwarg are "counts" heads and load unchanged. It is trained label-free
+(`context_trainer.logmass_nll`) by the Gaussian likelihood of the observed launch-velocity
+change of held-out target experiments,
 y = log((dv_obs . J) / |J|^2) = -log m. Both its inputs z and the point head's mean are
 DETACHED, and it is trained on frozen members (`context.var_only`), so it never changes z,
 `inv_mass`, `mass_estimate` or any prediction: old strategies give identical numbers on a
@@ -59,7 +69,7 @@ from torch import nn
 
 from curio.env.scene import MAX_OBJ, OBS_DIM
 from curio.models.base import rollout_states
-from curio.models.context_encoder import ContextEncoder
+from curio.models.context_encoder import ContextEncoder, push_counts
 from curio.models.graph_dynamics import GraphDynamics
 from curio.train.features import action_features
 
@@ -84,6 +94,114 @@ def logmass_count_features(counts: torch.Tensor) -> torch.Tensor:
     return torch.cat([counts[..., 0:1], (counts[..., 1:2] > 0).to(counts.dtype)], dim=-1)
 
 
+LOGMASS_FEATURE_SETS: tuple[str, ...] = ("counts", "quality")
+"""Input sets of the log-mass variance head. "counts" (the first stage-4 heads): z, shape, size
+and `logmass_count_features`. "quality": the same plus `LOGMASS_QUALITY_FEATURES` measurement
+quality features from `logmass_inputs`."""
+LOGMASS_QUALITY_FEATURES: int = 6
+"""Per object, from its context experiments (all observable; none is a measured mass):
+
+0. mean log(|J| / IMPULSE_SCALE) over its pushes. WHY: without an unpushed reference the
+   encoder takes the pre-impulse velocity as 0, so its inverse-mass evidence is off by
+   v_pre . J / |J|^2; a harder push makes that relative error smaller.
+1. mean log1p(|dv_perp| / |dv_par|) over its pushes, dv = v0 - v_ref split along and across J.
+   WHY: an impulse at the centre of mass changes velocity only along J, so any velocity change
+   across J is a reference error made visible (exactly 0 with a correct reference).
+2. std over its pushes of the per-push log evidence log((dv . J) / |J|^2). WHY: every push of
+   one object measures the same mass, so a spread is direct evidence of a bad reference.
+3. fraction of its pushed experiments in which it came within `PROXIMITY_GAP` of another
+   object, and
+4. the same over its unpushed experiments. Both come from observed positions and sizes
+   (`experiment_proximity`), never from the engine's `contacts` flags, which are labels.
+   WHY: the encoder also reads the whole trajectory, and a collision mixes the other object's
+   mass into what it sees (feature 3: a pushed object that hit something; feature 4: an
+   unpushed one that was hit carries some momentum evidence of its own).
+5. log of the number of real objects in the scene. WHY: the encoder pools over the other
+   objects (one DeepSets round), so crowded scenes give it more to confuse.
+
+Features 0-2 are differences or scale-free ratios of the launch, and |J| alone carries no mass,
+so the head is told how WELL each object was measured, never the value it measured: it can only
+widen or narrow its member's belief, not replace the mean the member's predictions use."""
+PROXIMITY_GAP: float = 2.0
+"""px: surface gap below which two objects count as touching (`experiment_proximity`)."""
+_IMPULSE_SCALE: float = 500.0  # same as context_encoder.IMPULSE_SCALE (impulses are 100-800)
+
+
+def experiment_proximity(experiments_obs: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    """[B, E, MAX_OBJ] bool: the object came within `PROXIMITY_GAP` of another real object in any
+    frame of the experiment (`experiments_obs` [B, E, T, MAX_OBJ, 8], `mask` [B, MAX_OBJ]).
+    Parameter-free and per experiment, so a trainer can compute it once for a whole split. The
+    gap treats every object as a disc of its observed size, which is exact for circles and
+    errs toward "touching" for boxes."""
+    b, e, t = experiments_obs.shape[:3]
+    mask = mask.to(torch.bool)
+    pos = experiments_obs[..., 0:2]
+    size = experiments_obs[..., 7]
+    dist = torch.linalg.vector_norm(pos[..., :, None, :] - pos[..., None, :, :], dim=-1)
+    gap = dist - size[..., :, None] - size[..., None, :]  # [B, E, T, O, O]
+    pair = mask[:, :, None] & mask[:, None, :] & ~torch.eye(MAX_OBJ, dtype=torch.bool)
+    touch = (gap < PROXIMITY_GAP) & pair[:, None, None]
+    return touch.any(-1).any(2) & mask[:, None, :]
+
+
+def logmass_inputs(
+    experiments_obs: torch.Tensor,
+    experiments_action: torch.Tensor,
+    mask: torch.Tensor,
+    experiment_mask: torch.Tensor | None = None,
+    proximity: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """[B, MAX_OBJ, 3 + LOGMASS_QUALITY_FEATURES]: `push_counts` followed by the quality features
+    (see `LOGMASS_QUALITY_FEATURES`) of the context experiments `experiments_obs`
+    [B, E, T, MAX_OBJ, 8] (only frame 0 is read when `proximity` [B, E, MAX_OBJ] is given) and
+    `experiments_action` [B, E, 3]. Every head accepts it ("counts" heads read the first 3).
+
+    The reference velocity is the encoder's: the mean frame-0 velocity over the object's
+    unpushed context experiments, 0 when there is none. E = 0 gives counts 0 and features 0.
+    """
+    b, e = experiments_action.shape[:2]
+    counts = push_counts(experiments_action, mask, experiment_mask)
+    dtype = counts.dtype
+    mask = mask.to(torch.bool)
+    n_obj = mask.to(dtype).sum(1, keepdim=True).clamp(min=1.0)
+    log_n = torch.log(n_obj).expand(-1, MAX_OBJ) * mask.to(dtype)
+    if e == 0:
+        q = torch.zeros(b, MAX_OBJ, LOGMASS_QUALITY_FEATURES, dtype=dtype)
+        q[..., 5] = log_n
+        return torch.cat([counts, q], dim=-1)
+    if experiment_mask is None:
+        experiment_mask = torch.ones(b, e, dtype=torch.bool)
+    em = experiment_mask.to(torch.bool)
+    keep = em[..., None] & mask[:, None, :]  # [B, E, O]
+    act = torch.where(em[..., None], experiments_action, 0.0)
+    af = action_features(act.reshape(b * e, 3), dtype).reshape(b, e, MAX_OBJ, 3)
+    pushed = af[..., 0] * keep.to(dtype)
+    unpushed = keep.to(dtype) * (1.0 - pushed)
+    jvec = af[..., 1:3]
+    v0 = torch.where(keep[..., None], experiments_obs[:, :, 0, :, 2:4].to(dtype), 0.0)
+    n_u = unpushed.sum(1)
+    v_ref = (v0 * unpushed[..., None]).sum(1) / n_u.clamp(min=1.0)[..., None]
+    dv = v0 - v_ref[:, None]
+    j2 = jvec.square().sum(-1).clamp(min=1e-6)
+    par = (dv * jvec).sum(-1) / j2.sqrt()  # px/s along J
+    perp = (dv[..., 0] * jvec[..., 1] - dv[..., 1] * jvec[..., 0]) / j2.sqrt()
+    n_p = pushed.sum(1)
+    inv_np = 1.0 / n_p.clamp(min=1.0)
+    log_j = (torch.log(j2.sqrt() / _IMPULSE_SCALE) * pushed).sum(1) * inv_np
+    mis = (torch.log1p(perp.abs() / par.abs().clamp(min=1e-3)) * pushed).sum(1) * inv_np
+    ev = torch.log((par / j2.sqrt()).clamp(min=1e-3))  # per-push log inverse-mass evidence
+    ev_mean = (ev * pushed).sum(1) * inv_np
+    ev_var = ((ev - ev_mean[:, None]).square() * pushed).sum(1) * inv_np
+    spread = torch.sqrt(ev_var + 1e-12) * (n_p > 1.5).to(dtype)
+    if proximity is None:
+        proximity = experiment_proximity(experiments_obs, mask)
+    touch = proximity.to(dtype) * keep.to(dtype)
+    hit_p = (touch * pushed).sum(1) * inv_np
+    hit_u = (touch * unpushed).sum(1) / n_u.clamp(min=1.0)
+    q = torch.stack([log_j, mis, spread, hit_p, hit_u, log_n], dim=-1) * mask[..., None].to(dtype)
+    return torch.cat([counts, q], dim=-1)
+
+
 class LatentDynamics(nn.Module):
     """`ContextEncoder` + `GraphDynamics(z_dim=encoder.z_dim)`.
 
@@ -97,6 +215,7 @@ class LatentDynamics(nn.Module):
         encoder: Mapping[str, Any] | None = None,
         impulse_head: bool = False,
         logmass_var_head: bool = False,
+        logmass_features: str = "counts",
     ) -> None:
         super().__init__()
         enc_kw = dict(encoder or {})
@@ -114,14 +233,22 @@ class LatentDynamics(nn.Module):
             nn.init.zeros_(self.inv_mass_head.weight)
             nn.init.zeros_(self.inv_mass_head.bias)
         self.logmass_var_head = bool(logmass_var_head)
+        if logmass_features not in LOGMASS_FEATURE_SETS:
+            raise ValueError(
+                f"logmass_features must be one of {LOGMASS_FEATURE_SETS}, got {logmass_features!r}"
+            )
+        self.logmass_features = logmass_features
         if self.logmass_var_head:
             if not self.impulse_head:
                 raise ValueError("logmass_var_head=True needs impulse_head=True")
+            n_feat = LOGMASS_COUNT_FEATURES
+            if logmass_features == "quality":
+                n_feat += LOGMASS_QUALITY_FEATURES
             # Zero-init last layer: offset 0 (mean = the point head) and log-variance at the
             # midpoint of [LV_MIN, LV_MAX] (std ~0.14), neither the prior nor small, so any
             # move toward wide (unpushed) or narrow (pushed) is learned.
             self.logmass_var_net = nn.Sequential(
-                nn.Linear(self.encoder.z_dim + 2 + LOGMASS_COUNT_FEATURES, 32),
+                nn.Linear(self.encoder.z_dim + 2 + n_feat, 32),
                 nn.SiLU(),
                 nn.Linear(32, 2),
             )
@@ -141,6 +268,8 @@ class LatentDynamics(nn.Module):
             out["impulse_head"] = True
         if self.logmass_var_head:  # same: omitted when False
             out["logmass_var_head"] = True
+        if self.logmass_features != "counts":  # same: the first heads' kwargs stay identical
+            out["logmass_features"] = self.logmass_features
         return out
 
     def log_inv_mass(self, z: torch.Tensor, obs: torch.Tensor) -> torch.Tensor:
@@ -164,8 +293,9 @@ class LatentDynamics(nn.Module):
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """(ell [B, O], log_var [B, O]): mean of log INVERSE mass and log-variance of log-mass.
 
-        `counts` [B, O, 3] = `push_counts(...)` of the experiments z was inferred from. z and the
-        point head's output are detached: the NLL trains this head only. `mean_offset=False`
+        `counts` [B, O, 3 + LOGMASS_QUALITY_FEATURES] = `logmass_inputs(...)` of the experiments
+        z was inferred from; a "counts" head also accepts plain `push_counts` [B, O, 3]. z and
+        the point head's output are detached: the NLL trains this head only. `mean_offset=False`
         drops the learned offset (mean = the point head; the variance then absorbs its bias).
         """
         if not self.logmass_var_head:
@@ -173,6 +303,13 @@ class LatentDynamics(nn.Module):
                 "this checkpoint has no learned log-mass variance head (logmass_var_head=False)"
             )
         feats = logmass_count_features(counts.to(z.dtype))
+        if self.logmass_features == "quality":
+            if counts.shape[-1] != 3 + LOGMASS_QUALITY_FEATURES:
+                raise ValueError(
+                    "this head reads measurement-quality features: pass logmass_inputs(...) "
+                    f"[..., {3 + LOGMASS_QUALITY_FEATURES}], not push_counts(...)"
+                )
+            feats = torch.cat([feats, counts[..., 3:].to(z.dtype)], dim=-1)
         x = torch.cat([z.detach(), obs[..., 6:7], obs[..., 7:8] / 30.0, feats], dim=-1)
         raw = self.logmass_var_net(x)
         offset = raw[..., 0] if mean_offset else raw[..., 0] * 0.0

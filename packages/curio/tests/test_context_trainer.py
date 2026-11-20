@@ -11,7 +11,7 @@ import torch
 from curio.data.multi import generate_multi_split, load_multi_split
 from curio.env.scene import FRAME_DT, MAX_OBJ, MAX_STATIC, OBS_DIM
 from curio.eval.probes import fit_linear_probe
-from curio.models.latent_dynamics import LatentDynamics
+from curio.models.latent_dynamics import LatentDynamics, experiment_proximity
 from curio.models.mlp import MLPDynamics
 from curio.models.torch_predictor import TorchPredictor
 from curio.train.context_trainer import (
@@ -34,15 +34,36 @@ TINY = {
 
 
 @pytest.fixture(scope="module")
-def multi(tmp_path_factory: pytest.TempPathFactory) -> MultiTensors:
+def raw_multi(tmp_path_factory: pytest.TempPathFactory) -> dict:
     root: Path = tmp_path_factory.mktemp("multi")
     generate_multi_split("multi_train", 4, 6, base_seed=0, out_dir=root)
-    return MultiTensors.from_multi(load_multi_split(root, "multi_train"))
+    return load_multi_split(root, "multi_train")
+
+
+@pytest.fixture(scope="module")
+def multi(raw_multi: dict) -> MultiTensors:
+    return MultiTensors.from_multi(raw_multi)
 
 
 def test_multitensors_drop_labels(multi: MultiTensors) -> None:
     assert not hasattr(multi, "hidden") and not hasattr(multi, "contacts")
     assert multi.obs.shape[:2] == (4, 6)
+
+
+def test_proximity_is_observed_not_engine_contacts(raw_multi: dict) -> None:
+    """The log-mass head's proximity inputs come from observed positions and sizes: replacing
+    the engine's contact labels (and the hidden properties) changes nothing."""
+    base = MultiTensors.from_multi(raw_multi).proximity()
+    assert torch.equal(
+        base,
+        experiment_proximity(
+            torch.from_numpy(raw_multi["obs"]).float(), torch.from_numpy(raw_multi["mask"])
+        ),
+    )
+    forged = dict(raw_multi)
+    forged["contacts"] = ~np.asarray(raw_multi["contacts"], dtype=bool)
+    forged["hidden"] = np.asarray(raw_multi["hidden"]) * 3.0 + 1.0
+    assert torch.equal(MultiTensors.from_multi(forged).proximity(), base)
 
 
 def test_context_batch_targets_differ_from_context(multi: MultiTensors) -> None:
