@@ -1,9 +1,9 @@
 {
  "version": 1,
  "provenance": {
-  "git_commit": "1d4657ae22cecf84093e9da355dd743fb586ccd9",
-  "git_dirty": true,
-  "generated_at": "2026-11-21T16:29:34+00:00",
+  "git_commit": "1cb82b196676496c971505dd8042d51d32c75667",
+  "git_dirty": false,
+  "generated_at": "2026-11-21T17:01:49+00:00",
   "generator": "scripts/export_site_data.py",
   "sections": {
    "baselines": {
