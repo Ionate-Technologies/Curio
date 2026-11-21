@@ -229,3 +229,48 @@ def test_has_feature(export: ModuleType) -> None:
 def test_write_json_refuses_nan(export: ModuleType, tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         export.write_json(tmp_path / "x.json", {"a": float("nan")})
+
+
+def test_logmass_check_section_keeps_both_lookup_numbers(
+    export: ModuleType, tmp_path: Path
+) -> None:
+    """The revised and the original lookup comparison are both copied, with per-member pairs."""
+    ens = {"nll_head_same_rows": -0.83, "nll_lookup": -0.81, "nll_lookup_mixture_mean": -0.89}
+    doc = {
+        "members": ["a\\m1.pt", "m2.pt"],
+        "split": "multi_val",
+        "scenes": 5,
+        "budgets": [0, 1],
+        "accepted": True,
+        "criteria": [{"name": "4 val NLL", "pass": True, "value": "-0.83 vs -0.81"}],
+        "ensemble": {"c0": {"n": 3}, **ens},
+        "per_member": [
+            {"nll_head_same_rows": -0.80, "nll_lookup": -0.78},
+            {"nll_head_same_rows": -0.70, "nll_lookup": -0.69},
+        ],
+    }
+    path = tmp_path / "check.json"
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    out = export.logmass_check_section(path)
+    assert out["nll_lookup"] == -0.81
+    assert out["nll_lookup_mixture_mean"] == -0.89
+    assert out["per_member_nll"][0] == {"member": "a/m1.pt", "nll_head": -0.80, "nll_lookup": -0.78}
+    assert out["strata"] == {"c0": {"n": 3}}
+
+
+def test_mass_diagnosis_section_copies_both_sides(export: ModuleType, tmp_path: Path) -> None:
+    def write(name: str, err: float) -> Path:
+        doc = {
+            "meta": {"members": ["runs\\x.pt"], "wall_seconds": 12.0, "budget": 10},
+            "per_preset": {"ood_mass": {"model_rel_err": err}},
+            "probe": {"train_fit_on_train": {"rel_err": 0.1}},
+        }
+        p = tmp_path / name
+        p.write_text(json.dumps(doc), encoding="utf-8")
+        return p
+
+    out = export.mass_diagnosis_section(write("b.json", 0.39), write("a.json", 0.014))
+    assert out["before"]["per_preset"]["ood_mass"]["model_rel_err"] == 0.39
+    assert out["after"]["per_preset"]["ood_mass"]["model_rel_err"] == 0.014
+    assert "wall_seconds" not in out["after"]["meta"]
+    assert out["after"]["meta"]["members"] == ["runs/x.pt"]

@@ -14,7 +14,9 @@ active-loop sections (see below). The current inputs are the defaults: `results/
 the fitted engine, `results/active_learned/run3_ind` for the learned ensemble,
 `results/active_learned/run4_ood_*` for its OOD runs, `results/active_learned/run5_{train,ood_*}`
 for the full-size comparison and `results/active_learned/logmass_check.json` for the variance-head
-check, so the command that produced the current file is
+check, `results/active_learned/ood_mass_diagnosis{,_skip}.json` for the heavier-mass diagnosis,
+`results/active_learned/logmass_check_skip.json` and `run7_smoke_{train,ood_mass}` for the members
+with the direct mass-evidence path, so the command that produced the current file is
 
 ```bash
 uv run python scripts/export_site_data.py --only results --active-learned results/active_learned/run3_ind
@@ -57,6 +59,11 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `active_learned_ood` | object | the same loop on the OOD presets, one run per preset |
 | `active_learned_full` | object | the full-size comparison (500 scenes x 5 seeds), train preset plus the OOD presets, members with the learned variance head |
 | `logmass_check` | object | acceptance check of the learned log-mass variance head |
+| `logmass_check_first` | object | the same check of the FIRST variance heads (the ones the full-size runs used), copied from an older results.json through git |
+| `mass_diagnosis` | object | heavier-mass diagnosis before and after the direct mass-evidence path |
+| `mass_evidence` | object | learned weights of the direct mass-evidence path, read from the member checkpoints |
+| `logmass_check_new` | object | the variance-head check on the members with the mass-evidence path |
+| `active_learned_evidence` | object | small comparison (60 scenes x 2 seeds per preset) with the mass-evidence members |
 | `fit_engine` | object, optional | present only if `--fit-engine-json` files were given (currently absent) |
 
 ## `provenance`
@@ -76,7 +83,11 @@ Other inputs can be swapped the same way: `--baselines-json` (repeatable), `--m4
 | `sections.m4.probe_split` | string | split the linear probes were fitted on |
 | `sections.active_fitted` / `sections.active_learned` | `{source, n_scenes, seeds: int[], n_units}` | scenes per seed, seed list and units (scene x seed) of the run; `source` lists `summary.json` and, when `paired_against` was computed, `rows.json` |
 | `sections.active_learned_ood` / `sections.active_learned_full` | `{source, runs: {preset: {source, n_scenes, seeds, n_units}}}` | `source` lists every run's files; `runs` has the same counts as above, per preset |
-| `sections.logmass_check` | `{source, n_scenes, split}` | the check's file, scenes and split |
+| `sections.logmass_check` / `sections.logmass_check_new` | `{source, n_scenes, split}` | the check's file, scenes and split |
+| `sections.logmass_check_first` | `{source, n_scenes, split}` | `source` is `git:<commit>:apps/web/src/data/results.json` |
+| `sections.mass_diagnosis` | `{source, n_scenes_per_preset, seed}` | both diagnosis files |
+| `sections.mass_evidence` | `{source}` | the checkpoints the weights were read from |
+| `sections.active_learned_evidence` | as `active_learned_full` | |
 | `omitted` | {section: string} | sections that could not be sourced, with the reason |
 
 The models were trained once each (one training seed). The fitted-engine active-loop run uses one
@@ -272,7 +283,50 @@ left out).
 | `criteria[]` | array | `{name, pass, value}` as written by the check; a failed criterion is kept |
 | `strata.<c>` | object | `{n, std, rmse, ratio, z2, cov50, cov90, nll, ...}` per push-count stratum: `c0` never pushed, `c0_b0` no context, `c1_nu0`, `c1_nu1`, `c2`, `c3p`, `c1p` pushed at least once, `all` |
 | `c0_by_budget` | object | never-pushed std vs RMSE per context budget |
-| `nll_head`, `nll_lookup` | number | mean Gaussian NLL of the ensemble and of the push-count lookup table on the same rows |
+| `nll_head`, `nll_lookup` | number | mean Gaussian NLL of the ensemble and of the push-count lookup table on the same rows; the lookup goes through the same ensemble rule as the heads (each member's own table, then mean of variances plus spread of means) |
+| `nll_lookup_mixture_mean` | number | the original lookup rule: one table fitted on the ensemble mean's own residuals. The deployed `info_gain_learned` aggregates the heads the way this rule scores them. The criterion was switched to `nll_lookup` after the heads had failed it; publish both |
+| `per_member_nll[]` | array | `{member, nll_head, nll_lookup}`: each member's head against its own lookup table |
+
+`logmass_check_first` has the same shape as the first version of this section (no
+`nll_lookup_mixture_mean`, no `per_member_nll`) plus `copied_from`. It is the check of the first
+heads (push counts only), which the full-size runs used. Those heads were later retrained in place
+(the old checkpoints are now under `ctx_var_v1`) and their check file was overwritten, so the
+numbers are copied from the results.json committed at `LOGMASS_CHECK_FIRST_COMMIT` in the
+exporter. `logmass_check_new` has the current shape, for the members with the mass-evidence path.
+
+## `mass_diagnosis`
+
+`{before, after}`, each copied from a `scripts/diagnose_ood_mass.py` output (wall time dropped):
+`before` with the old members (`runs/ens_ind`), `after` with the members that have the direct
+mass-evidence path (`runs/ens_skip`). Both run the heuristic for 10 pushes on the same 120 scenes
+per preset.
+
+| key | type | meaning |
+|---|---|---|
+| `source` | string | the diagnosis file |
+| `meta` | object | `members`, `presets` (`{preset: {mass: [lo, hi]}}`; `sweep` spans 0.3 to 6), `scenes_per_preset`, `seed`, `budget`, `strategy` |
+| `per_preset.<p>.model_rel_err` | number | mean relative mass error of the ensemble after the pushes (the headline number) |
+| `per_preset.<p>.direct_rel_err` | number | the same for the hand formula (velocity change along the push / impulse); about 1e-8 |
+| `per_preset.<p>.fit_log_model_on_log_true` | object | `{slope, intercept, r2, n}` of log model mass on log true mass; slope 1 is a correct readout |
+| `per_preset.<p>.heldout_final_round.{model,direct,oracle}` | object | held-out rollout error `err@10`, `err@50` (px) after the last push, with the model's mass, the formula's mass and the true mass |
+| `per_preset.<p>.bins[]` | array | the same per true-mass bin |
+| `per_preset.<p>.learned_cov90`, `learned_logm_std_mean`, `learned_logm_abs_err_mean` | number | the variance head on these objects |
+| `probe.<fit>.fit_of_pred_on_true_logm` | object | linear probe from the encoder's z to log mass; `train_fit_on_train` is fitted and scored on the train preset |
+
+## `mass_evidence`
+
+| key | type | meaning |
+|---|---|---|
+| `features` | string[] | `gain` (weight on log of the measured inverse mass), `has_ev`, `has_ref`, `log1p_n` |
+| `members[]` | array | `{checkpoint, step, gain_init, weights: {feature: number}}`; `gain_init` from the run's config.yaml |
+| `pilot_zero_init` | object or null | the same for the pilot trained with the gain started at 0 (member s11's seed and data) |
+
+## `active_learned_evidence`
+
+Same shape as `active_learned_full`. Default runs: `results/active_learned/run7_smoke_train` and
+`run7_smoke_ood_mass` (60 scenes x 2 seeds, budget 10, strategies random, heuristic, info_gain,
+info_gain_learned). The page must label it a small run on different members from
+`active_learned_full`.
 
 ## `active_learned_ood`
 
@@ -321,8 +375,15 @@ give), not with the level. Coverage below either target means over-confidence.
 - `active_learned_full` is the headline active-learning result: 500 scenes x 5 seeds per
   preset. The page must compare against the heuristic as well as random, say that the margin
   over the heuristic is small and that the heuristic wins on `ood_mass`, show the
-  learned-variance vs prior pairs, and show `logmass_check` with its failed criterion. The
-  older `active_learned` and `active_learned_ood` sections are kept on the page as superseded.
+  learned-variance vs prior pairs, and show `logmass_check_first` (the heads these runs used)
+  with its failed criterion, next to `logmass_check` (the retrained heads) with both lookup
+  numbers. The older `active_learned` and `active_learned_ood` sections are kept on the page as
+  superseded.
+- `mass_diagnosis`, `mass_evidence`, `logmass_check_new` and `active_learned_evidence` describe the
+  heavier-mass fix. The page must say the active-loop part is a small run (120 units per preset)
+  on new members, keep `active_learned_full` visible as the comparison on the earlier members,
+  say the evidence gain was started at the physical value 1 (not discovered), and that the
+  hand formula alone is more accurate than the trained readout on pushed objects.
 - `active_fitted` is 48 scenes, one seed.
 - Fitted-engine identifiability numbers are not in any results file yet, so there is no
   `fit_engine` section (see `provenance.omitted`).

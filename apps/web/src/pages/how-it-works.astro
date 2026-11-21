@@ -238,7 +238,9 @@ guard(
     pairedFinal(bouncy, "info_gain", "info_gain_learned").v === "worse",
   "learned-uncertainty information gain is slightly behind the prior version on heavier and bouncier objects",
 );
-const LC = "logmass_check";
+/** The check of the uncertainty the full-size runs used (the first version; a retrained version is
+ * `logmass_check`, below). */
+const LC = "logmass_check_first";
 const lcCriteria = arr(`${LC}.criteria`).map((_, i) => ({
   name: String(lookup(`${LC}.criteria.${i}.name`)),
   pass: lookup(`${LC}.criteria.${i}.pass`) === true,
@@ -249,6 +251,53 @@ guard(lcFailed[0]?.name.includes("lookup") === true, "the failed criterion is th
 guard(lookupNumber(`${LC}.nll_head`) > lookupNumber(`${LC}.nll_lookup`), "the lookup table scores better than the learned uncertainty");
 const lcNeverCov90 = lookupNumber(`${LC}.strata.c0.cov90`);
 guard(Math.abs(lcNeverCov90 - 0.9) < 0.05, "for never-pushed objects its 90% ranges contain the truth about as often as they should");
+// The retrained version: passes only under the revised comparison with the table.
+const LC2 = "logmass_check";
+guard(
+  lookup(`${LC2}.accepted`) === true &&
+    lookupNumber(`${LC2}.nll_head`) < lookupNumber(`${LC2}.nll_lookup`) &&
+    lookupNumber(`${LC2}.nll_head`) > lookupNumber(`${LC2}.nll_lookup_mixture_mean`),
+  "a retrained version passes under a revised comparison with the table, but the table still wins under the original one",
+);
+
+// Finding 5: the heavier-mass diagnosis and fix (small run on new members).
+const MD = "mass_diagnosis";
+const mdBudget = lookupNumber(`${MD}.after.meta.budget`);
+const heavyBefore = lookupNumber(`${MD}.before.per_preset.ood_mass.model_rel_err`);
+const heavyAfter = lookupNumber(`${MD}.after.per_preset.ood_mass.model_rel_err`);
+const heavyFormula = lookupNumber(`${MD}.after.per_preset.ood_mass.direct_rel_err`);
+guard(heavyAfter < 0.05 && heavyBefore > 0.25, "with the fixed readout heavier objects are a few percent off instead of far off");
+guard(heavyFormula < heavyAfter, "the hand formula alone is more accurate than the trained readout");
+const EVK = "active_learned_evidence";
+const evPresets = arr(`${EVK}.presets`).map((p) => String(p));
+guard(evPresets.includes("train") && evPresets.includes("ood_mass"), "the small run covers the training range and heavier objects");
+const evUnits = lookupNumber(`${EVK}.runs.train.n_units`);
+const evCovering = arr(`${EVK}.runs.train.strategies`)
+  .map((s) => String(s))
+  .filter((s) => s !== "random");
+/** A difference in mass error this small (a fifth of a percentage point) counts as a tie, even when its
+ * interval excludes zero: with paired units the intervals get very narrow. The same tolerance as Results. */
+const MASS_TIE_TOL = 0.002;
+/** From the middle budget on, no covering strategy differs from the rule on mass error by more than the
+ * tolerance, in both small runs. */
+const evTie = evPresets.every((p) =>
+  evCovering
+    .filter((s) => s !== "heuristic")
+    .every((s) => {
+      const key = `${EVK}.runs.${p}.paired_against.heuristic.${s}.mass_rel`;
+      return arr(key).every(
+        (_, i) =>
+          lookupNumber(`${key}.${i}.budget`) < MID || Math.abs(lookupNumber(`${key}.${i}.diff`)) <= MASS_TIE_TOL,
+      );
+    }),
+);
+guard(evTie, `with the fixed readout every strategy that covers each object ties on mass from push ${MID} on`);
+const gains = arr("mass_evidence.members").map((_, i) => lookupNumber(`mass_evidence.members.${i}.weights.gain`));
+guard(
+  arr("mass_evidence.members").every((_, i) => lookupNumber(`mass_evidence.members.${i}.gain_init`) === 1) &&
+    gains.every((g) => Math.abs(g - 1) < 0.05),
+  "the gain was started at 1 and stayed near 1",
+);
 
 guard(lookup(`${ihMax.key}.probe.passes_mass_gate`) === true, "Milestone 4 passes its gate at the largest budget");
 guard(lookup(`${modelKey("fitted_engine")}`) === null, "the fitted engine is not yet scored in the prediction tables");
@@ -271,13 +320,14 @@ const MILESTONES = [
   {
     n: 5,
     name: "Choosing experiments, compared with random choice",
-    status: "Partly done: run at the planned size; beats random, but beats the simple rule only by a small margin and not everywhere",
+    status:
+      "Partly done: run at the planned size; beats random, but beats the simple rule only by a small margin and not everywhere. With the mass readout fixed (small run), mass is settled by one push per object, so the next tests need other properties",
     page: { href: "/experiment/", label: "Watch Curio experiment" },
   },
   {
     n: 6,
     name: "Write-up, released models and data, public website",
-    status: "Website built; the write-up and the release of models and data have not started",
+    status: "Website built and a first technical report written (docs/v1_report.md in the repository); the release of models and data has not started",
     page: null,
   },
 ];
@@ -772,8 +822,19 @@ const MILESTONES = [
           this test they run from {formatNumber(oodMassLo, { digits: 1 })} to
           {formatNumber(oodMassHi, { digits: 1 })}. After {int(budget)} pushes every strategy is still
           {pct(heavyLo)} to {pct(heavyHi)} off. The rule ends lowest, and the learned scores end slightly
-          worse than random. The model does not <Term id="extrapolate">extrapolate</Term> beyond the masses
-          it trained on.
+          worse than random. These models do not <Term id="extrapolate">extrapolate</Term> beyond the masses
+          they trained on.
+        </li>
+        <li>
+          <strong>The heavier-object failure was the mass readout, and fixing it made mass easy.</strong> The
+          pushes already contain the answer: the change in an object's speed along the push, divided by the push's
+          strength, is one over its mass. The models received those speeds but could only turn them into masses
+          like the ones they had seen. New models were given that measurement directly, with its weight started
+          at the value physics says (so the relation was handed to them, not discovered). In a small run
+          ({int(evUnits)} paired runs per kind of scene), mass error on heavier objects after {int(mdBudget)} pushes
+          of the simple rule fell from {pct(heavyBefore, 1)} to {pct(heavyAfter, 1)}. One push per object now
+          settles mass, so every strategy that pushes each object at least once ends up tied on it from push {MID}{" "}
+          on.
         </li>
         <li>
           <strong>The model's own uncertainty can replace the handed-over range, but adds nothing.</strong>
@@ -785,14 +846,19 @@ const MILESTONES = [
           objects. That uncertainty was checked on its own beforehand, against
           {int(lcCriteria.length)} criteria written down in advance. It is honest (for objects never pushed,
           its 90% ranges contain the true mass {pct(lcNeverCov90)} of the time), but it failed one criterion:
-          it is no better than a simple table that only counts how often each object was pushed.
+          it is no better than a simple table that only counts how often each object was pushed. A version
+          retrained later passes that criterion only under a revised way of comparing; under the original
+          comparison the table still wins.
         </li>
       </ul>
       <p>
         So: choosing experiments beats random choice when mass is the hidden property. That
         <Term id="learned-curiosity">learned curiosity</Term> beats a simple rule is shown only by a small
         margin, and not on every kind of scene. In every scene tested here, pushing each object once is
-        already close to the best plan, which leaves the learned scores little room. <a href={href("/results/")}>Results</a>
+        already close to the best plan, which leaves the learned scores little room. And once mass is read
+        correctly, one push per object is all it takes, so mass turns out to be too easy a target to show
+        what choosing experiments is worth. The open question moves to friction and bounciness, which the model
+        does not yet estimate separately, and to prediction. <a href={href("/results/")}>Results</a>
         has every number with its settings, and the <a href={href("/log/")}>research log</a> tells how each
         result came about.
       </p>

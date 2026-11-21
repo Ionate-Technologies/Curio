@@ -13,7 +13,7 @@ import type { ChartSeries } from "../components/charts/scale";
 import { formatNumber, lookup, type NumberFormat } from "../lib/results";
 import Term from "../components/Term.astro";
 import WhyHere from "../components/WhyHere.astro";
-import { href } from "../lib/site";
+import { href, REPO_URL } from "../lib/site";
 import { isOriginalScore, STRATEGY_DESCRIPTION, STRATEGY_NAME, STRATEGY_STYLE } from "../lib/strategies";
 
 // --- Typed access to results.json (every accessor throws on a missing key) ------------------
@@ -912,23 +912,9 @@ const fullMass = fullRuns.find((r) => r.shift.some((s) => s.property === "mass")
 const fullMassLowest = fullMass ? lowestAtFinal(fullMass.a, "mass_rel") : null;
 const fullScaleText = sameUnitsText(FT.a);
 
-// Acceptance check of the learned variance head (scripts/check_logmass_var.py).
-const LC = "logmass_check";
-const lcCriteria = list(`${LC}.criteria`).map((_, i) => ({
-  name: str(`${LC}.criteria.${i}.name`),
-  pass: lookup(`${LC}.criteria.${i}.pass`) === true,
-  value: str(`${LC}.criteria.${i}.value`),
-}));
-const lcFailed = lcCriteria.filter((c) => !c.pass);
-const lcAccepted = lookup(`${LC}.accepted`) === true;
-const lcStratum = (k: string) => ({
-  n: num(`${LC}.strata.${k}.n`),
-  std: num(`${LC}.strata.${k}.std`),
-  rmse: num(`${LC}.strata.${k}.rmse`),
-  cov50: num(`${LC}.strata.${k}.cov50`),
-  cov90: num(`${LC}.strata.${k}.cov90`),
-  nll: num(`${LC}.strata.${k}.nll`),
-});
+// Acceptance checks of the learned variance head (scripts/check_logmass_var.py). Three exist:
+// the first heads (push counts only; the full-size runs used these), the retrained heads on the
+// same members, and the heads of the members with the direct mass-evidence path.
 const LC_STRATA: readonly { key: string; label: string }[] = [
   { key: "c0", label: "Never pushed in the context" },
   { key: "c0_b0", label: "Never pushed, no context at all" },
@@ -939,18 +925,239 @@ const LC_STRATA: readonly { key: string; label: string }[] = [
   { key: "c1p", label: "Pushed at least once" },
   { key: "all", label: "All queries" },
 ];
-const lcNever = lcStratum("c0");
-const lcPushed = lcStratum("c1p");
-const lcNllHead = num(`${LC}.nll_head`);
-const lcNllLookup = num(`${LC}.nll_lookup`);
-const lcScenes = reqNum(`${LC}.n_scenes`);
-const lcSplit = splitLabel(str(`${LC}.split`)).toLowerCase();
+function checkOf(sec: string) {
+  const criteria = list(`${sec}.criteria`).map((_, i) => ({
+    name: str(`${sec}.criteria.${i}.name`),
+    pass: lookup(`${sec}.criteria.${i}.pass`) === true,
+    value: str(`${sec}.criteria.${i}.value`),
+  }));
+  const stratum = (k: string) => ({
+    n: num(`${sec}.strata.${k}.n`),
+    std: num(`${sec}.strata.${k}.std`),
+    rmse: num(`${sec}.strata.${k}.rmse`),
+    ratio: num(`${sec}.strata.${k}.ratio`),
+    cov50: num(`${sec}.strata.${k}.cov50`),
+    cov90: num(`${sec}.strata.${k}.cov90`),
+    nll: num(`${sec}.strata.${k}.nll`),
+  });
+  /** Each member's head NLL minus its own lookup table's (negative: the head wins). */
+  const memberMargins = has(sec, "per_member_nll")
+    ? list(`${sec}.per_member_nll`).map(
+        (_, i) => reqNum(`${sec}.per_member_nll.${i}.nll_head`) - reqNum(`${sec}.per_member_nll.${i}.nll_lookup`),
+      )
+    : [];
+  return {
+    sec,
+    criteria,
+    failed: criteria.filter((c) => !c.pass),
+    accepted: lookup(`${sec}.accepted`) === true,
+    stratum,
+    nllHead: num(`${sec}.nll_head`),
+    nllLookup: num(`${sec}.nll_lookup`),
+    nllLookupMixture: has(sec, "nll_lookup_mixture_mean") ? num(`${sec}.nll_lookup_mixture_mean`) : null,
+    memberMargins,
+    scenes: reqNum(`${sec}.n_scenes`),
+    split: splitLabel(str(`${sec}.split`)).toLowerCase(),
+    /** Every criterion of one numbered group (the leading digit of its name) passed. */
+    groupPass: (n: string) => {
+      const g = criteria.filter((c) => c.name.startsWith(`${n} `));
+      return g.length > 0 && g.every((c) => c.pass);
+    },
+  };
+}
+type Check = ReturnType<typeof checkOf>;
+const LC = "logmass_check";
+const LCF = "logmass_check_first";
+const LCN = "logmass_check_new";
+const lcCur = checkOf(LC);
+const lcFirst = checkOf(LCF);
+const lcNew = checkOf(LCN);
+const lcfNever = lcFirst.stratum("c0");
+const lcfPushed = lcFirst.stratum("c1p");
 const PASS_TEXT = (p: boolean) => (p ? "Pass" : "Fail");
-/** Every criterion of one numbered group (the leading digit of its name) passed. */
-const lcGroupPass = (n: string) => {
-  const g = lcCriteria.filter((c) => c.name.startsWith(`${n} `));
-  return g.length > 0 && g.every((c) => c.pass);
+const nll = (v: number | null) => fmt(v, { digits: 3 });
+/** "0.005 to 0.031": the range of sign x margin over members. */
+const marginRange = (ms: readonly number[], sign: 1 | -1) =>
+  ms.length > 0 ? `${nll(Math.min(...ms.map((m) => sign * m)))} to ${nll(Math.max(...ms.map((m) => sign * m)))}` : "n/a";
+const failedText = (c: Check) =>
+  c.accepted ? "passed every criterion" : `failed ${c.failed.length} of its ${c.criteria.length} criteria`;
+
+// --- 7. Heavier-mass diagnosis and fix (small run, new members) ---------------------------------
+
+const MD = "mass_diagnosis";
+const MD_PRESET_LABEL: Record<string, string> = {
+  train: "Training range",
+  ood_mass: "Heavier objects",
+  sweep: "Wide sweep of masses",
 };
+const mdPresets = Object.keys(record(`${MD}.after.per_preset`)).filter((p) => has(`${MD}.before.per_preset`, p));
+const mdv = (side: "before" | "after", p: string, path: string) => num(`${MD}.${side}.per_preset.${p}.${path}`);
+const mdRange = (side: "before" | "after", p: string, field: string) => numList(`${MD}.${side}.per_preset.${p}.${field}`);
+const mdMassRange = (p: string) => numList(`${MD}.after.meta.presets.${p}.mass`);
+const mdScenes = reqNum(`${PROV}.mass_diagnosis.n_scenes_per_preset`);
+const mdBudget = reqNum(`${MD}.after.meta.budget`);
+const MD_TRAIN = "train";
+const MD_OOD = "ood_mass";
+if (!mdPresets.includes(MD_TRAIN) || !mdPresets.includes(MD_OOD)) {
+  throw new Error("results.json: mass_diagnosis needs the train and ood_mass presets in both files");
+}
+const probeR2 = (side: "before" | "after") => num(`${MD}.${side}.probe.train_fit_on_train.fit_of_pred_on_true_logm.r2`);
+const pctOf = (v: number | null, digits = 1) => fmt(v, { percent: true, digits, unit: "%" });
+const px = (v: number | null) => fmt(v, { digits: 2, unit: "px" });
+
+const ME = "mass_evidence";
+const meRows = list(`${ME}.members`).map((_, i) => ({
+  checkpoint: str(`${ME}.members.${i}.checkpoint`),
+  gainInit: num(`${ME}.members.${i}.gain_init`),
+  gain: reqNum(`${ME}.members.${i}.weights.gain`),
+}));
+const meGainMin = Math.min(...meRows.map((r) => r.gain));
+const meGainMax = Math.max(...meRows.map((r) => r.gain));
+const meInits = [...new Set(meRows.map((r) => r.gainInit))];
+const meInit = meInits.length === 1 ? (meInits[0] ?? null) : null;
+const mePilot = isNull(`${ME}.pilot_zero_init`)
+  ? null
+  : { gainInit: num(`${ME}.pilot_zero_init.gain_init`), gain: reqNum(`${ME}.pilot_zero_init.weights.gain`) };
+
+const EV = "active_learned_evidence";
+/** Differences this small count as ties even when their interval excludes zero (a display choice; paired
+ * intervals get very narrow): a fifth of a percentage point of mass error. Held-out metrics use the interval only. */
+const TIE_TOL: Record<string, number> = { mass_rel: 0.002 };
+const evRuns = strList(`${EV}.presets`).map((preset) => {
+  const sec = `${EV}.runs.${preset}`;
+  const a = buildActive(sec);
+  const isTrain = preset === "train";
+  const label = isTrain ? "Training range" : oodPresetLabel(preset);
+  const at = (s: string, m: string, b: number) => a.cells(s, m)?.find((c) => c.budget === b) ?? null;
+  const vs = (ref: string, s: string, m: string) => pairedCells(sec, ref, s, m).filter((c) => c.budget > 0);
+  /** Strategies that choose by a rule or a model (everything but random). */
+  const covering = a.strategies.filter((s) => s !== a.ref);
+  const modelBased = covering.filter((s) => s !== "heuristic");
+  /** A cell is a tie when its difference is within the metric's tolerance (mass error), or else when its
+   * interval includes zero (held-out errors). A wide interval alone does not make a mass tie. */
+  const isTie = (c: Cell | null, m: string) => {
+    const tol = TIE_TOL[m];
+    if (tol !== undefined) return c !== null && c.diff !== null && Math.abs(c.diff) <= tol;
+    const v = cellVerdict(c);
+    return v !== "better" && v !== "worse";
+  };
+  /** First budget from which every model-based strategy ties with the heuristic on `m`, up to the end. */
+  const tieFrom = (m: string): number | null => {
+    const budgets = [...new Set(modelBased.flatMap((s) => vs("heuristic", s, m).map((c) => c.budget)))].sort((x, y) => x - y);
+    let from: number | null = null;
+    for (const b of budgets) {
+      const tie = modelBased.every((s) => isTie(vs("heuristic", s, m).find((c) => c.budget === b) ?? null, m));
+      if (!tie) from = null;
+      else if (from === null) from = b;
+    }
+    return from;
+  };
+  /** Whether any model-based strategy's interval excludes zero on `m` from budget b on (however small the difference). */
+  const anyClearFrom = (m: string, b: number) =>
+    modelBased.some((s) => vs("heuristic", s, m).some((c) => c.budget >= b && (cellVerdict(c) === "better" || cellVerdict(c) === "worse")));
+  /** Largest |paired difference| from the heuristic, over model-based strategies and budgets >= b. */
+  const maxDiffFrom = (m: string, b: number) =>
+    modelBased
+      .flatMap((s) => vs("heuristic", s, m).filter((c) => c.budget >= b))
+      .reduce((x, c) => (c.diff !== null ? Math.max(x, Math.abs(c.diff)) : x), 0);
+  /** ["Information gain (learned uncertainty) is better at budgets 1 to 2", ...] before budget `before`. */
+  const earlyText = (m: string, before: number) =>
+    modelBased
+      .map((s) => {
+        const cs = vs("heuristic", s, m).filter((c) => c.budget < before);
+        const better = cs.filter((c) => cellVerdict(c) === "better").map((c) => c.budget);
+        const worse = cs.filter((c) => cellVerdict(c) === "worse").map((c) => c.budget);
+        if (better.length === 0 && worse.length === 0) return null;
+        const parts = [
+          better.length > 0 ? `better ${atBudgets(better)}` : null,
+          worse.length > 0 ? `worse ${atBudgets(worse)}` : null,
+        ].filter((x): x is string => x !== null);
+        return `${a.label(s).toLowerCase()} is ${joinWords(parts)}`;
+      })
+      .filter((x): x is string => x !== null);
+  return {
+    preset,
+    sec,
+    a,
+    isTrain,
+    label,
+    short: isTrain ? "the training range" : label.replace(/\s*\(.*\)$/, "").toLowerCase(),
+    at,
+    vs,
+    covering,
+    modelBased,
+    tieFrom,
+    anyClearFrom,
+    maxDiffFrom,
+    earlyText,
+    massChart: a.charts.find((c) => c.metric === "mass_rel") ?? null,
+  };
+});
+const evTrain = evRuns.find((r) => r.isTrain) ?? null;
+if (!evTrain) throw new Error("results.json: active_learned_evidence has no train-preset run");
+const EVT = evTrain;
+const evBudget = EVT.a.budget;
+const evMetrics = PRIMARY.filter((m) => evRuns.every((r) => r.a.metrics.includes(m)));
+const evHeldMetrics = evMetrics.filter((m) => m !== "mass_rel");
+/** Budgets the small-run table shows (a display choice): the first two pushes, the middle budget of the
+ * full-size tables, and the last. */
+const EV_TABLE_BUDGETS = [1, 2, FULL_MID_BUDGET, evBudget].filter((b, i, xs) => xs.indexOf(b) === i);
+/** The latest budget from which the covering strategies tie in every small run, on mass error / on held-out error. */
+const evTieFrom = (ms: readonly string[]): number | null => {
+  const froms = evRuns.flatMap((r) => ms.map((m) => r.tieFrom(m)));
+  return froms.length > 0 && froms.every((f) => f !== null) ? Math.max(...(froms as number[])) : null;
+};
+const evMassTieFrom = evTieFrom(["mass_rel"]);
+const evHeldTieFrom = evTieFrom(evHeldMetrics);
+/** Mass error of the covering strategies at a budget, over every small run. */
+const evCoveringMass = (b: number) =>
+  evRuns.flatMap((r) => r.covering.map((s) => r.at(s, "mass_rel", b)?.mean ?? null)).filter((v): v is number => v !== null);
+const evMassAtTie = evMassTieFrom !== null ? evCoveringMass(evMassTieFrom) : [];
+const evMassAtEnd = evCoveringMass(evBudget);
+const evMaxMassDiff = evMassTieFrom !== null ? Math.max(...evRuns.map((r) => r.maxDiffFrom("mass_rel", evMassTieFrom))) : null;
+const evMassAnyClear = evMassTieFrom !== null && evRuns.some((r) => r.anyClearFrom("mass_rel", evMassTieFrom));
+const evRandomFinal = evRuns.map((r) => ({ run: r, v: r.a.finalCell(r.a.ref ?? "random", "mass_rel")?.mean ?? null }));
+const pctSpan = (vs: readonly number[]) =>
+  vs.length === 0
+    ? "n/a"
+    : Math.min(...vs) === Math.max(...vs)
+      ? pctOf(vs[0] ?? null)
+      : `${fmt(Math.min(...vs), { percent: true, digits: 1 })} to ${pctOf(Math.max(...vs))}`;
+/** Early (before the tie) differences from the heuristic on held-out error, per run, in words. */
+const evEarly = evRuns.map((r) => ({
+  run: r,
+  lines: evHeldMetrics.flatMap((m) => r.earlyText(m, r.tieFrom(m) ?? evBudget + 1).map((t) => `${t} on ${metricPhrase(m)}`)),
+}));
+// The prose of the fix section states these outcomes in words; fail the build if the data stop
+// supporting them, instead of publishing a sentence the numbers contradict.
+if (evMassTieFrom === null || evMassTieFrom > FULL_MID_BUDGET) {
+  throw new Error("results.json: the covering strategies no longer tie on mass error from the middle budget on; revise the mass-fix prose");
+}
+if (meInit !== 1 || meGainMin < 0.95 || meGainMax > 1.05) {
+  throw new Error("results.json: mass_evidence gains are no longer started at 1 and kept near 1; revise the mass-fix prose");
+}
+if (mePilot !== null && (mePilot.gainInit !== 0 || mePilot.gain > 0.5)) {
+  throw new Error("results.json: the zero-start trial no longer stays far below 1; revise the mass-fix prose");
+}
+if (lcFirst.accepted || lcCur.nllLookupMixture === null || lcCur.nllHead === null || lcCur.nllLookupMixture >= lcCur.nllHead) {
+  throw new Error("results.json: the variance-check prose (first version failed, original comparison still lost) no longer holds");
+}
+if (lcCur.memberMargins.some((m) => m >= 0) || lcNew.memberMargins.some((m) => m <= 0) || lcNew.accepted) {
+  throw new Error("results.json: per-member variance-check margins changed sign; revise the check prose");
+}
+for (const p of [MD_TRAIN, MD_OOD]) {
+  const d = mdv("after", p, "direct_rel_err");
+  const m = mdv("after", p, "model_rel_err");
+  if (d === null || m === null || d >= m) throw new Error(`results.json: on ${p} the formula is no longer more accurate than the readout`);
+}
+/** One row per acceptance criterion with the three checks side by side (the criteria must match by name). */
+const lcCriteriaRows = lcFirst.criteria.map((c, i) => {
+  const cells = [lcFirst, lcCur, lcNew].map((k) => k.criteria[i]);
+  if (cells.some((x) => x === undefined || x.name !== c.name)) {
+    throw new Error(`results.json: the three variance checks list different criteria at position ${i}`);
+  }
+  return { name: c.name, cells: cells as { name: string; pass: boolean; value: string }[] };
+});
 
 // --- "In short" lines at the top of each section (plain words; every number from results.json) --
 
@@ -1004,6 +1211,11 @@ const SECTIONS = [
     asks: "The main question, with Curio's own model, on familiar and unfamiliar scenes",
   },
   { id: "logmass-check", title: "Check of the learned uncertainty", asks: "Is the model's own sense of its uncertainty honest?" },
+  {
+    id: "mass-fix",
+    title: "Heavier objects: diagnosis and fix",
+    asks: "Why mass failed on heavier objects, and what a fixed readout changes (small run, new models)",
+  },
   { id: "active-learned", title: "Earlier run: learned ensemble (superseded)", asks: "The smaller run that came first" },
   { id: "active-ood", title: "Earlier runs: out of distribution (superseded)", asks: "The smaller runs on unfamiliar scenes" },
 ] as const;
@@ -1026,6 +1238,10 @@ const SECTIONS = [
         New to the project? "In plain words" and "Status of the claim" below are enough. The sections
         after them are the detailed record, written for readers who want to check each number. Each
         section starts with a short answer; detailed tables are folded away and open with a click.
+      </p>
+      <p>
+        The same results, with the setup, the model and the limits, are written up as one document in
+        the <a href={`${REPO_URL}/blob/main/docs/v1_report.md`}>v1 technical report</a>.
       </p>
     </header>
 
@@ -1053,8 +1269,10 @@ const SECTIONS = [
           <h2 id="plain-title" class="plain__title">In plain words</h2>
           <ul>
             <li>
-              <strong>Curio can work out mass, but only for objects it has pushed</strong>, and only for masses
-              like the ones it was trained on. An object nobody pushed keeps a default guess.
+              <strong>Curio can work out mass, but only for objects it has pushed.</strong> An object nobody
+              pushed keeps a default guess. The earlier models also only managed masses like the ones they were
+              trained on; with the fixed mass readout (<a href="#mass-fix">see below</a>) one push per object is
+              enough, for heavier objects too.
             </li>
             <li>
               <strong>Choosing which object to push beats pushing at random</strong>: the mass estimates get
@@ -1090,17 +1308,22 @@ const SECTIONS = [
               versions of the two learned scores use the model's own estimate of how unsure it is, instead of a
               range of masses handed to them in advance (a <Term id="prior">prior</Term>). They end within{" "}
               {fmt(learnedVsPriorMax, { digits: 1, percent: true, unit: "percentage points" })} of the older versions
-              everywhere. The check of that learned uncertainty passed on honesty but failed one test: it is no
-              better than a simple table that only counts how often each object was pushed.
+              everywhere. The check of the learned uncertainty these runs used passed on honesty but failed one
+              test: it is no better than a simple table that only counts how often each object was pushed. A
+              retrained version passes that test only under a revised way of scoring it (<a href="#logmass-check">details</a>).
             </li>
             <li>
               <strong>The first version did worse than random</strong>, because it read agreement between the
               ensemble's copies as certainty, and they agree most on objects nobody has pushed.
             </li>
             <li>
-              <strong>On objects heavier than any seen in training, nothing works well</strong>: the model
-              does not <Term id="extrapolate">extrapolate</Term>, so every strategy stays far from the true
-              masses.
+              <strong>On objects heavier than any seen in training, the earlier models failed</strong>: they did
+              not <Term id="extrapolate">extrapolate</Term>, so every strategy stayed far from the true masses. The
+              cause was the last step that turns the model's measurements into a mass. With that step fixed, in a
+              small run on new models, mass error on heavier objects after {countWord(mdBudget, "push", "pushes")}{" "}
+              fell from {pctOf(mdv("before", MD_OOD, "model_rel_err"))} to {pctOf(mdv("after", MD_OOD, "model_rel_err"))}.
+              Mass then gets settled by one push per object, and every strategy that pushes each object once ends up
+              tied on it. So mass alone no longer leaves room for clever experiment choice to win.
             </li>
           </ul>
           <p class="muted">
@@ -1155,7 +1378,9 @@ const SECTIONS = [
         <strong>Under test, not established.</strong>
         {" "}Partly supported at the planned size: choosing experiments beats random choice when mass is the hidden
         quantity, on the training range and on unfamiliar scenes. Information gain beats a simple rule only by a
-        small margin, and not on every kind of scene; it loses to the rule on heavier objects.
+        small margin, and not on every kind of scene; it loses to the rule on heavier objects. With the mass
+        readout fixed (small run, new models), mass is settled by one push per object and every strategy that covers
+        each object ties on it, so mass no longer tests the claim.
       </p>
       <ul class="claim__list">
         <li>
@@ -1212,13 +1437,27 @@ const SECTIONS = [
               <strong>Not supported: that the model's learned uncertainty helps.</strong> The scores that use the
               ensemble's learned variance instead of the hand-given prior end within{" "}
               {fmt(learnedVsPriorMax, { digits: 1, percent: true, unit: "percentage points" })} of mass error of the
-              hand-prior versions on every kind of scene. The acceptance check of that variance{" "}
-              {lcAccepted ? "passed" : `failed ${lcFailed.length} of its ${lcCriteria.length} criteria`}: it is
-              honest about its width, but it does not beat a lookup table indexed by push count (
-              <a href="#logmass-check">details</a>).
+              hand-prior versions on every kind of scene. The acceptance check of the variance these runs used{" "}
+              {failedText(lcFirst)}: it is honest about its width, but it does not beat a lookup table indexed by
+              push count (<a href="#logmass-check">details</a>).
             </li>
           )
         }
+        <li>
+          <strong>Heavier objects: the failure was the mass readout, and fixing it makes mass easy.</strong> In a
+          small run on new models ({sameUnitsText(EVT.a)} per kind of scene), mass error on heavier objects after{" "}
+          {countWord(mdBudget, "push", "pushes")} of the {HEURISTIC.toLowerCase()} fell from{" "}
+          {pctOf(mdv("before", MD_OOD, "model_rel_err"))} to {pctOf(mdv("after", MD_OOD, "model_rel_err"))}.
+          {evMassTieFrom !== null && (
+            <>
+              {" "}From push {evMassTieFrom} on, every strategy that covers each object has the same mass error
+              ({pctSpan(evMassAtTie)}), never more than{" "}
+              {fmt(evMaxMassDiff, { digits: 2, percent: true, unit: "percentage points" })} apart from the rule.
+            </>
+          )}{" "}
+          On mass, the question of which experiment to choose has stopped mattering once each object has been pushed;
+          whether it matters for friction, elasticity or prediction is not yet measured (<a href="#mass-fix">details</a>).
+        </li>
         <li>
           With the fitted engine ({scaleText(fitted)}), against random on {metricPhrase(fittedMass)}:{" "}
           {`${fittedVerdicts
@@ -1555,6 +1794,10 @@ const SECTIONS = [
               " Rollout error on this split is not worse than in distribution, but that is because heavier objects move less after a push of the same size. It does not show that mass was understood."
           }
         </p>
+        <p>
+          A later diagnosis found that the cause is the step that turns the model's measurements into a mass, and a
+          fix for it was tried on new models: see <a href="#mass-fix">Heavier objects: diagnosis and fix</a>.
+        </p>
       </div>
       <details class="more more--table">
         <summary>Table: heavier objects compared with ordinary ones</summary>
@@ -1855,7 +2098,8 @@ const SECTIONS = [
             <p>
               On {fullMass.short} every strategy stays far from the true masses: the lowest mass error at budget{" "}
               {fullMassLowest.cell.budget} is {massPct(fullMassLowest.cell.mean)} ({FT.a.label(fullMassLowest.strategy)}). The
-              model was not trained on such masses and does not <Term id="extrapolate">extrapolate</Term> to them.
+              model was not trained on such masses and does not <Term id="extrapolate">extrapolate</Term> to them. The
+              cause and a fix are in <a href="#mass-fix">Heavier objects: diagnosis and fix</a>.
             </p>
           )
         }
@@ -2120,8 +2364,13 @@ const SECTIONS = [
             true mass lies inside it. The learned-variance scores avoid that hand-given knowledge but do no better.
           </li>
           <li>
-            The learned variance failed one of its acceptance criteria (see the <a href="#logmass-check">next section</a>):
+            The learned variance these runs used {failedText(lcFirst)} (see the <a href="#logmass-check">next section</a>):
             it is no better than a lookup table by push count.
+          </li>
+          <li>
+            These members have the earlier mass readout, which fails on heavier objects. Members with the fixed
+            readout were run only at a small scale (<a href="#mass-fix">see the section on the fix</a>); this
+            full-size comparison stays the record for the earlier members.
           </li>
           <li>
             The ensemble was trained once (one set of five members, on the training preset only), so variation between
@@ -2139,64 +2388,106 @@ const SECTIONS = [
       <Provenance section="active_learned_full" />
     </section>
 
-    <!-- 5. Acceptance check of the learned variance --------------------------------------------- -->
+    <!-- 5. Acceptance checks of the learned variance -------------------------------------------- -->
     <section class="section" id="logmass-check" aria-labelledby="lc-title">
       <div class="prose">
         <p class="eyebrow">Milestone 5, check</p>
         <h2 id="lc-title">Check of the learned uncertainty</h2>
-        <p class="results-asks"><strong>What this section asks:</strong> Before the full-size runs used it, was the model's learned uncertainty about mass honest, and was it better than a simple table?</p>
+        <p class="results-asks"><strong>What this section asks:</strong> Was the model's learned uncertainty about mass honest, and was it better than a simple table that only counts pushes?</p>
         <p class="in-short">
-          <strong>In short:</strong>{" "}
-          {lcAccepted
-            ? "it passed every criterion."
-            : `it passed ${lcCriteria.length - lcFailed.length} of ${lcCriteria.length} criteria and failed ${lcFailed.length === 1 ? "one" : lcFailed.length}: the widths are honest, but no better than a lookup table indexed by how often each object was pushed.`}
+          <strong>In short:</strong> the version the full-size runs used {failedText(lcFirst)}: its widths are honest,
+          but a lookup table that only knows how often each object was pushed scores better. A retrained version{" "}
+          {failedText(lcCur)}, but only because the comparison with the table was revised after the first version had
+          failed it. Under the original comparison the table still wins.
         </p>
         <p>
-          The check runs on {formatNumber(lcScenes, { digits: 0 })} {lcSplit}, with no experiment choosing involved:
-          for each object it asks the ensemble for its log mass and how unsure it is, then compares that width with the
-          actual error. An honest width is about as large as the typical error (their ratio near 1), and a 90% range
-          should contain the truth about 90% of the time.
+          The check runs on {formatNumber(lcFirst.scenes, { digits: 0 })} {lcFirst.split}, with no experiment choosing
+          involved: for each object it asks the ensemble for its <Term id="log-mass">log mass</Term> and how unsure it is,
+          then compares that width with the actual error. An honest width is about as large as the typical error (their
+          ratio near 1), and a 90% range should contain the truth about 90% of the time. The last test compares the
+          learned widths with a lookup table by push count, using the average negative log likelihood (NLL; lower is
+          better).
+        </p>
+
+        <h3 class="subhead">The version the full-size runs used</h3>
+        <ul>
+          <li>
+            <strong>Objects never pushed:</strong> predicted width {nll(lcfNever.std)} against an actual error (root mean
+            square) of {nll(lcfNever.rmse)}; the 90% range contains the truth {pctOf(lcfNever.cov90)} of the time.
+            {lcFirst.groupPass("1") && " Honest by every criterion set for this group."}
+          </li>
+          <li>
+            <strong>Objects pushed at least once:</strong> width {nll(lcfPushed.std)} against an error of{" "}
+            {nll(lcfPushed.rmse)}; the 90% range contains the truth {pctOf(lcfPushed.cov90)} of the time.
+            {lcFirst.groupPass("2") && " That passes the criteria set for this group, though the ranges are somewhat wider than needed."}
+          </li>
+          <li>
+            <strong>Against the table:</strong> NLL {nll(lcFirst.nllHead)} for the ensemble and {nll(lcFirst.nllLookup)} for
+            the table. The ensemble does not beat the table, so this criterion failed. The learned widths add nothing
+            measurable beyond knowing how often each object was pushed, which fits with the learned-variance strategies
+            ending close to the hand-prior ones.
+          </li>
+        </ul>
+
+        <h3 class="subhead">A retrained version, and a revised comparison</h3>
+        <p>
+          After the full-size runs, the uncertainty part of the same {lcCur.memberMargins.length > 0 ? countWord(lcCur.memberMargins.length, "member", "members") : "members"}{" "}
+          was retrained with extra inputs the model can observe (how close each object is to others). No experiment-choosing
+          run on this page uses this version. At the same time the comparison with the table was changed. Both ways of
+          scoring are shown here:
         </p>
         <ul>
           <li>
-            <strong>Objects never pushed:</strong> predicted width {fmt(lcNever.std, { digits: 3 })} against an actual error
-            (root mean square) of {fmt(lcNever.rmse, { digits: 3 })}; the 90% range contains the truth{" "}
-            {fmt(lcNever.cov90, { percent: true, digits: 1, unit: "%" })} of the time.
-            {lcGroupPass("1") && " Honest by every criterion set for this group."}
+            <strong>Retrained ensemble:</strong> NLL {nll(lcCur.nllHead)}.
           </li>
           <li>
-            <strong>Objects pushed at least once:</strong> width {fmt(lcPushed.std, { digits: 3 })} against an error of{" "}
-            {fmt(lcPushed.rmse, { digits: 3 })}; the 90% range contains the truth{" "}
-            {fmt(lcPushed.cov90, { percent: true, digits: 1, unit: "%" })} of the time.
-            {lcGroupPass("2") && " That passes the criteria set for this group, though the ranges are somewhat wider than needed."}
+            <strong>Revised comparison</strong>, each member's own table, combined across members the same way as the
+            learned widths: {nll(lcCur.nllLookup)}. The ensemble is better, and the criterion passes.
           </li>
           <li>
-            <strong>Against a simple table:</strong> the score used (the average negative log likelihood, lower is better) is{" "}
-            {fmt(lcNllHead, { digits: 3 })} for the ensemble and {fmt(lcNllLookup, { digits: 3 })} for a lookup table that
-            only knows how often each object was pushed. The ensemble does not beat the table, so this criterion failed. The
-            learned variance adds nothing measurable beyond knowing how often each object was pushed, which fits with the
-            learned-variance strategies ending close to the hand-prior ones.
+            <strong>Original comparison</strong>, one table fitted to the errors of the ensemble's average:{" "}
+            {nll(lcCur.nllLookupMixture)}. The table is better, and under this comparison the criterion would fail.
           </li>
         </ul>
+        <p>
+          Why the revised comparison is fair as a test of the learned widths: combining members adds the spread between
+          them to every width, and the original comparison gave that extra width only to the ensemble, not to the table.
+          The revised one gives it to both. Member by member, every retrained member beats its own table, by{" "}
+          {marginRange(lcCur.memberMargins, -1)} in NLL.
+        </p>
+        <p>
+          Why it is still a weaker check: it was changed after the uncertainty had failed the original one, and the
+          information-gain strategy that uses the learned uncertainty combines the members exactly the way the original
+          comparison scores. So in plain terms, a table of push counts still beats the ensemble's uncertainty as the
+          strategy uses it.
+        </p>
+        <p>
+          The members with the fixed mass readout have their own version of this check; it is described in the{" "}
+          <a href="#mass-fix">next section</a>.
+        </p>
       </div>
       <details class="more more--table">
-        <summary>Table: every acceptance criterion</summary>
+        <summary>Table: every acceptance criterion, for all three versions</summary>
         <div class="table-wrap">
           <table class="data">
             <caption>Acceptance criteria of the learned variance (on the ensemble)</caption>
             <thead>
               <tr>
                 <th scope="col">Criterion</th>
-                <th scope="col">Value</th>
-                <th scope="col">Result</th>
+                <th scope="col">Used by the full-size runs</th>
+                <th scope="col">Retrained (revised comparison)</th>
+                <th scope="col">New models with the fixed mass readout</th>
               </tr>
             </thead>
             <tbody>
-              {lcCriteria.map((c) => (
+              {lcCriteriaRows.map((row) => (
                 <tr>
-                  <th scope="row"><code>{c.name}</code></th>
-                  <td class="num">{c.value}</td>
-                  <td>{c.pass ? PASS_TEXT(true) : <strong>{PASS_TEXT(false)}</strong>}</td>
+                  <th scope="row"><code>{row.name}</code></th>
+                  {row.cells.map((c) => (
+                    <td class="num">
+                      {c.value} ({c.pass ? PASS_TEXT(true) : <strong>{PASS_TEXT(false)}</strong>})
+                    </td>
+                  ))}
                 </tr>
               ))}
             </tbody>
@@ -2204,45 +2495,385 @@ const SECTIONS = [
         </div>
         <p class="muted small prose">
           c is how many times the queried object was pushed in the context; c0 never, c1p at least once. "count-lookup"
-          is the lookup table by push count. The criteria are listed in <code>scripts/check_logmass_var.py</code>.
+          is the lookup table by push count; in the first column it is the original comparison, in the other two the
+          revised one. The criteria are listed in <code>scripts/check_logmass_var.py</code>.
         </p>
       </details>
       <details class="more more--table">
         <summary>Table: predicted width and actual error by how often an object was pushed</summary>
         <div class="table-wrap">
           <table class="data">
-            <caption>Learned log-mass uncertainty of the ensemble, by group</caption>
+            <caption>Learned log-mass uncertainty of the ensemble, by group: predicted width (std) / actual error (RMSE)</caption>
             <thead>
               <tr>
                 <th scope="col">Group</th>
                 <th scope="col">Queries</th>
-                <th scope="col">Predicted width (std)</th>
-                <th scope="col">Actual error (RMSE)</th>
-                <th scope="col">50% range covers</th>
-                <th scope="col">90% range covers</th>
-                <th scope="col">NLL</th>
+                <th scope="col">Used by the full-size runs</th>
+                <th scope="col">Retrained</th>
+                <th scope="col">New models with the fixed mass readout</th>
               </tr>
             </thead>
             <tbody>
               {LC_STRATA.map((g) => {
-                const v = lcStratum(g.key);
+                const cells = [lcFirst, lcCur, lcNew].map((c) => c.stratum(g.key));
                 return (
                   <tr>
                     <th scope="row">{g.label}</th>
-                    <td class="num">{fmt(v.n, { digits: 0 })}</td>
-                    <td class="num">{fmt(v.std, { digits: 3 })}</td>
-                    <td class="num">{fmt(v.rmse, { digits: 3 })}</td>
-                    <td class="num">{fmt(v.cov50, { percent: true, digits: 1, unit: "%" })}</td>
-                    <td class="num">{fmt(v.cov90, { percent: true, digits: 1, unit: "%" })}</td>
-                    <td class="num">{fmt(v.nll, { digits: 3 })}</td>
+                    <td class="num">{fmt(cells[1]?.n ?? null, { digits: 0 })}</td>
+                    {cells.map((v) => (
+                      <td class="num">
+                        {fmt(v.std, { digits: 4 })} / {fmt(v.rmse, { digits: 4 })}
+                      </td>
+                    ))}
                   </tr>
                 );
               })}
             </tbody>
           </table>
         </div>
+        <p class="muted small prose">
+          Query counts are for the retrained version; all three checks use the same {lcCur.split} and context budgets.
+        </p>
       </details>
+      <Provenance section="logmass_check_first" />
       <Provenance section="logmass_check" />
+    </section>
+
+    <!-- 6. Heavier-mass diagnosis and fix --------------------------------------------------------- -->
+    <section class="section" id="mass-fix" aria-labelledby="mf-title">
+      <div class="prose">
+        <p class="eyebrow">Milestone 5, diagnosis (small run, new models)</p>
+        <h2 id="mf-title">Heavier objects: diagnosis and fix</h2>
+        <p class="results-asks"><strong>What this section asks:</strong> Why did mass fail on objects heavier than any seen in training, and what changes when that is fixed?</p>
+        <div class="note caveat">
+          <p>
+            <strong>A small run on new models.</strong> Everything in this section uses a new set of ensemble members, with
+            the fixed mass readout. The experiment-choosing comparison here has {sameUnitsText(EVT.a)} per kind of
+            scene, against {formatNumber(FT.a.nUnits, { digits: 0 })} per kind of scene in the <a href="#active-full">full-size comparison</a>, which
+            stays the record for the earlier members.
+          </p>
+        </div>
+        <p class="in-short">
+          <strong>In short:</strong> the failure was the last step that turns the model's measurements into a mass, not
+          a lack of information. With that step fixed, mass error on heavier objects after{" "}
+          {countWord(mdBudget, "push", "pushes")} falls from {pctOf(mdv("before", MD_OOD, "model_rel_err"))} to{" "}
+          {pctOf(mdv("after", MD_OOD, "model_rel_err"))}. Mass is then settled by one push per object
+          {evMassTieFrom !== null && `, and from push ${evMassTieFrom} on every strategy that covers each object has the same mass error`}.
+          The model now effectively reads mass with the physics formula, and the formula was handed to it rather than
+          learned.
+        </p>
+
+        <h3 class="subhead">What failed</h3>
+        <p>
+          The diagnosis ran the {HEURISTIC.toLowerCase()} for {countWord(mdBudget, "push", "pushes")} on{" "}
+          {formatNumber(mdScenes, { digits: 0 })} scenes of each kind, so every object was pushed. With the earlier
+          members, on heavier objects (true masses {rangeText(mdMassRange(MD_OOD), 1)}; training masses{" "}
+          {rangeText(mdMassRange(MD_TRAIN), 1)}), the estimated masses only ranged from{" "}
+          {rangeText(mdRange("before", MD_OOD, "model_mass_range"), 2)}: {pctOf(mdv("before", MD_OOD, "model_rel_err"))}{" "}
+          off on average. Plotted against the true mass on a log scale, the estimates rise with a slope of{" "}
+          {fmt(mdv("before", MD_OOD, "fit_log_model_on_log_true.slope"), { digits: 2 })} where a correct readout gives 1.
+        </p>
+
+        <h3 class="subhead">What the diagnosis found</h3>
+        <p>
+          The pushes themselves carry the answer. A push gives an object a known <Term id="impulse">impulse</Term>, and the
+          change in its velocity along the push, divided by that impulse, is one over its mass. This hand formula, applied
+          to the same pushes, is off by {sci(mdv("before", MD_OOD, "direct_rel_err"))} on average on heavier objects: only
+          float rounding. The model receives the same velocities, but passes them through layers whose output is bounded,
+          so its mass readout can only reproduce masses like the ones it was trained on. The information was there; the
+          readout could not express it.
+        </p>
+
+        <h3 class="subhead">The fix</h3>
+        <p>
+          The readout is now handed the measurement directly: the formula's value, on a log scale, computed from what
+          the model observes (the velocities just after each push and the push itself, never the hidden properties). A
+          learned weight (the gain) multiplies it. The gain was started at 1, which is already the physics relation, and
+          after training it is {fmt(meGainMin, { digits: 3 })} to {fmt(meGainMax, { digits: 3 })} in the{" "}
+          {countWord(meRows.length, "member", "members")}.
+          {mePilot && mePilot.gainInit !== null && (
+            <>
+              {" "}In a trial run with the gain started at {fmt(mePilot.gainInit, { digits: 0 })} instead, training took it
+              only to {fmt(mePilot.gain, { digits: 2 })}. So the unit weight was given, not discovered: training on the
+              usual masses alone does not find it.
+            </>
+          )}
+        </p>
+        <p>
+          Training also adds a small error. On pushed objects the formula alone is off by{" "}
+          {sci(mdv("after", MD_TRAIN, "direct_rel_err"))} on the training range, while the trained readout is off by{" "}
+          {pctOf(mdv("after", MD_TRAIN, "model_rel_err"))} ({pctOf(mdv("after", MD_OOD, "model_rel_err"))} on heavier
+          objects). The error that remains for pushed objects comes from the readout, not from what the experiments can
+          measure. A side effect: the model's internal summary of a scene (its <Term id="latent">latent</Term> z) no
+          longer carries mass by itself. A <Term id="linear-probe">linear probe</Term> from z to log mass had an{" "}
+          <Term id="r2">R²</Term> of {fmt(probeR2("before"), { digits: 2 })} before the change and{" "}
+          {fmt(probeR2("after"), { digits: 2 })} after it.
+        </p>
+      </div>
+
+      <div class="note finding prose">
+        <p><strong>What got better</strong> ({countWord(mdBudget, "push", "pushes")} of the {HEURISTIC.toLowerCase()}, the same scenes before and after):</p>
+        <ul>
+          <li>
+            Heavier objects: mass error {pctOf(mdv("before", MD_OOD, "model_rel_err"))} →{" "}
+            {pctOf(mdv("after", MD_OOD, "model_rel_err"))}; log-scale slope{" "}
+            {fmt(mdv("before", MD_OOD, "fit_log_model_on_log_true.slope"), { digits: 2 })} →{" "}
+            {fmt(mdv("after", MD_OOD, "fit_log_model_on_log_true.slope"), { digits: 2 })}; held-out error 10 frames in{" "}
+            {px(mdv("before", MD_OOD, "heldout_final_round.model.err@10"))} →{" "}
+            {px(mdv("after", MD_OOD, "heldout_final_round.model.err@10"))}, and 50 frames in{" "}
+            {px(mdv("before", MD_OOD, "heldout_final_round.model.err@50"))} →{" "}
+            {px(mdv("after", MD_OOD, "heldout_final_round.model.err@50"))}.
+          </li>
+          <li>
+            Training range: mass error {pctOf(mdv("before", MD_TRAIN, "model_rel_err"))} →{" "}
+            {pctOf(mdv("after", MD_TRAIN, "model_rel_err"))}.
+          </li>
+          <li>
+            The held-out error 50 frames in is now about what the same model gets when it is given the true masses (
+            {px(mdv("after", MD_TRAIN, "heldout_final_round.oracle.err@50"))} on the training range,{" "}
+            {px(mdv("after", MD_OOD, "heldout_final_round.oracle.err@50"))} on heavier objects). The prediction error
+            that remains is not about mass.
+          </li>
+        </ul>
+      </div>
+
+      <details class="more more--table">
+        <summary>Table: the diagnosis before and after, per kind of scene</summary>
+        <div class="table-wrap">
+          <table class="data">
+            <caption>After {countWord(mdBudget, "push", "pushes")} of the {HEURISTIC.toLowerCase()}: earlier members → members with the fixed readout</caption>
+            <thead>
+              <tr>
+                <th scope="col">Kind of scene (true masses)</th>
+                <th scope="col">Mass error</th>
+                <th scope="col">Log-scale slope</th>
+                <th scope="col">Hand formula's mass error</th>
+                <th scope="col">Held-out error, 10 frames</th>
+                <th scope="col">Held-out error, 50 frames</th>
+                <th scope="col">50 frames, with the true masses</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mdPresets.map((p) => (
+                <tr>
+                  <th scope="row">
+                    {MD_PRESET_LABEL[p] ?? p} ({rangeText(mdMassRange(p), 1)})
+                  </th>
+                  <td class="num">
+                    {pctOf(mdv("before", p, "model_rel_err"))} → {pctOf(mdv("after", p, "model_rel_err"))}
+                  </td>
+                  <td class="num">
+                    {fmt(mdv("before", p, "fit_log_model_on_log_true.slope"), { digits: 2 })} →{" "}
+                    {fmt(mdv("after", p, "fit_log_model_on_log_true.slope"), { digits: 2 })}
+                  </td>
+                  <td class="num">{sci(mdv("after", p, "direct_rel_err"))}</td>
+                  <td class="num">
+                    {px(mdv("before", p, "heldout_final_round.model.err@10"))} →{" "}
+                    {px(mdv("after", p, "heldout_final_round.model.err@10"))}
+                  </td>
+                  <td class="num">
+                    {px(mdv("before", p, "heldout_final_round.model.err@50"))} →{" "}
+                    {px(mdv("after", p, "heldout_final_round.model.err@50"))}
+                  </td>
+                  <td class="num">{px(mdv("after", p, "heldout_final_round.oracle.err@50"))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p class="muted small prose">
+          The wide sweep spans masses below, inside and above the training range. The hand formula's error is the same
+          before and after, since it uses only the pushes. Members:{" "}
+          {strList(`${MD}.after.meta.members`).map((m, k) => <>{k > 0 && ", "}<code>{m}</code></>)}.
+        </p>
+      </details>
+      <details class="more more--table">
+        <summary>Table: learned weights of the new mass path, per member</summary>
+        <div class="table-wrap">
+          <table class="data">
+            <caption>Gain on the measured log inverse mass (1 is the physics relation)</caption>
+            <thead>
+              <tr>
+                <th scope="col">Checkpoint</th>
+                <th scope="col">Gain at the start</th>
+                <th scope="col">Gain after training</th>
+              </tr>
+            </thead>
+            <tbody>
+              {meRows.map((r) => (
+                <tr>
+                  <th scope="row"><code>{r.checkpoint}</code></th>
+                  <td class="num">{fmt(r.gainInit, { digits: 0 })}</td>
+                  <td class="num">{fmt(r.gain, { digits: 4 })}</td>
+                </tr>
+              ))}
+              {mePilot && (
+                <tr>
+                  <th scope="row"><code>{str(`${ME}.pilot_zero_init.checkpoint`)}</code> (trial)</th>
+                  <td class="num">{fmt(mePilot.gainInit, { digits: 0 })}</td>
+                  <td class="num">{fmt(mePilot.gain, { digits: 4 })}</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <Provenance section="mass_diagnosis" />
+      <Provenance section="mass_evidence" />
+
+      <div class="prose">
+        <h3 class="subhead">Choosing experiments with the fixed readout (small run)</h3>
+        <p>
+          The experiment-choosing loop was run again with the new members, on the training range and on heavier
+          objects: {sameUnitsText(EVT.a)} each, {countWord(evBudget, "push", "pushes")} per scene, with{" "}
+          {joinWords(EVT.a.strategies.map((s) => EVT.a.label(s).toLowerCase()))}.
+        </p>
+      </div>
+      <div class="note finding prose">
+        <p><strong>Finding.</strong></p>
+        <ul>
+          {evMassTieFrom !== null && (
+            <li>
+              From push {evMassTieFrom} on, {joinWords(EVT.covering.map((s) => EVT.a.label(s).toLowerCase()))} have the same
+              mass error on both kinds of scene ({pctSpan(evMassAtTie)} at push {evMassTieFrom}, {pctSpan(evMassAtEnd)} at
+              push {evBudget}). The largest paired difference from the {HEURISTIC.toLowerCase()} from push {evMassTieFrom} on is{" "}
+              {fmt(evMaxMassDiff, { digits: 2, percent: true, unit: "percentage points" })}.
+              {evMassAnyClear &&
+                " A few of these tiny differences have intervals that exclude zero, because the pairing makes the intervals very narrow, but they are far too small to matter."}
+            </li>
+          )}
+          <li>
+            Random, which does not always cover every object, is at{" "}
+            {joinWords(evRandomFinal.map((x) => `${pctOf(x.v)} on ${x.run.short}`))} after {countWord(evBudget, "push", "pushes")}.
+          </li>
+          {evHeldTieFrom !== null && (
+            <li>
+              On held-out error the same three strategies tie from push {evHeldTieFrom} on.
+              {evEarly.some((e) => e.lines.length > 0) &&
+                ` Before that: ${evEarly
+                  .filter((e) => e.lines.length > 0)
+                  .map((e) => `on ${e.run.short}, ${e.lines.join("; ")}`)
+                  .join(". ")}.`}
+            </li>
+          )}
+          <li>
+            So with the fixed readout, mass is settled by one push per object, and which covering strategy chooses the
+            pushes no longer matters for mass.
+          </li>
+        </ul>
+      </div>
+      <div class="chart-grid">
+        {
+          evRuns.map(
+            (r) =>
+              r.massChart && (
+                <LineChart
+                  id={`chart-ev-${r.preset.replace(/[^a-z0-9]/gi, "-")}`}
+                  title={`${r.massChart.meta.label}, fixed readout: ${r.short}`}
+                  desc={`${r.massChart.meta.label} against the number of experiments run on the ${r.preset} preset with the new members (${r.a.nUnits} paired units), one line per strategy, with 95% confidence bands.`}
+                  series={r.massChart.series}
+                  xLabel="Experiments run (budget)"
+                  yLabel={r.massChart.meta.axis}
+                  yPercent={r.massChart.meta.percent === true}
+                  yMin={0}
+                  valueDigits={r.massChart.meta.digits}
+                />
+              ),
+          )
+        }
+      </div>
+      <details class="more more--table">
+        <summary>Table: mean error and difference from the heuristic, small run</summary>
+        {
+          evMetrics.map((m) => (
+            <div class="table-wrap">
+              <table class="data">
+                <caption>{metricMeta(m).label}: mean, and paired difference from the {HEURISTIC.toLowerCase()} (95% CI; negative is better)</caption>
+                <thead>
+                  <tr>
+                    <th scope="col">Strategy</th>
+                    {EV_TABLE_BUDGETS.map((b) => (
+                      <th scope="col">B = {b}</th>
+                    ))}
+                  </tr>
+                </thead>
+                {evRuns.map((r) => (
+                  <tbody>
+                    <tr class="group">
+                      <th scope="colgroup" colspan={EV_TABLE_BUDGETS.length + 1}>
+                        {r.label}
+                      </th>
+                    </tr>
+                    {r.a.strategies.map((s) => (
+                      <tr>
+                        <th scope="row">{r.a.label(s)}</th>
+                        {EV_TABLE_BUDGETS.map((b) => {
+                          const c = r.at(s, m, b);
+                          const d = s === "heuristic" ? null : r.vs("heuristic", s, m).find((x) => x.budget === b) ?? null;
+                          return (
+                            <td class="num">
+                              {fmt(c?.mean ?? null, metricFmt(m))}
+                              {d && d.diff !== null && (
+                                <span class="muted">
+                                  {" "}({fmt(d.diff, metricFmt(m, true))} ± {fmt(d.diffCi, metricFmt(m))})
+                                </span>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          ))
+        }
+      </details>
+
+      <div class="prose">
+        <h3 class="subhead">The uncertainty check on the new models</h3>
+        <p>
+          The same acceptance check, run on the new members, {failedText(lcNew)} (the last column of the criteria table
+          above). The reason is mostly
+          that mass became too easy to measure. After one push with a reference experiment, the real error in log mass is
+          about {fmt(lcNew.stratum("c1_nu1").rmse, { digits: 4 })}, but the learned width stays at about{" "}
+          {fmt(lcNew.stratum("c1_nu1").std, { digits: 3 })}, just above the narrowest width the model is built to allow. Widths that are
+          far too wide there, and too narrow for objects pushed several times, make a count table the better scorer: NLL{" "}
+          {nll(lcNew.nllHead)} for the ensemble against {nll(lcNew.nllLookup)} for the table under the revised comparison
+          and {nll(lcNew.nllLookupMixture)} under the original one. Every member loses to its own table, by{" "}
+          {marginRange(lcNew.memberMargins, 1)}. For objects never pushed and with no experiment at all, the width is too
+          large (width {nll(lcNew.stratum("c0_b0").std)} against an error of {nll(lcNew.stratum("c0_b0").rmse)}).
+        </p>
+      </div>
+      <Provenance section="logmass_check_new" />
+
+      <div class="note caveat prose">
+        <p><strong>Limits.</strong></p>
+        <ul>
+          <li>
+            The experiment-choosing part is small ({sameUnitsText(EVT.a)} per kind of scene) and covers only the
+            training range and heavier objects, with four strategies. It was not run on the other unusual kinds of scene.
+          </li>
+          <li>
+            The fix hands the model a formula a person wrote down. It shows where the earlier failure came from; it does
+            not show that the model can learn the physics relation by itself.
+          </li>
+          <li>
+            When information gain imagines a push, the imagined result already contains the imagining member's predicted
+            mass, and with the new path every member reads that prediction almost exactly. This may affect how the
+            information-gain results with these members should be read.
+          </li>
+          <li>
+            The model has no friction or elasticity estimate, so whether experiment choice still matters for those
+            properties is not measured here.
+          </li>
+          <li>
+            The new members were trained once each, like the earlier ones.
+          </li>
+        </ul>
+      </div>
+      <Provenance section="active_learned_evidence" />
     </section>
 
     <!-- 4. Active, learned ensemble ----------------------------------------------------------- -->

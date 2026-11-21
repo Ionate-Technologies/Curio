@@ -80,7 +80,11 @@ the out-of-range slope would be about that. Started at 1 (the unit slope the evi
 definition, r = 1/m) it stayed at 0.995 and in-range validation was better too (median launch
 error 0.014 against 0.034, rollout error 7.28 against 7.33 px; old member 0.035, 7.34). So the
 runs/ens_skip members start at 1 (`scripts/train_ensemble_member.py --mass-evidence`); the
-choice used in-range validation only.
+choice used in-range validation only. Note what that means: at step 0 (gain 1, zero head) the
+readout IS the formula, and its median launch error was 8e-8; training moved it to 0.014-0.018
+in the five members (on pushed objects the head-on-z term adds ~0.015-0.02 of log-mass spread
+uncorrelated with the true mass). So the unit slope was given, not discovered, and the trained
+readout is the formula plus a small learned error.
 """
 
 from __future__ import annotations

@@ -1185,8 +1185,15 @@ in the context; c0 never pushed, c1p pushed at least once, all = every row)."""
 def logmass_check_section(path: Path) -> dict[str, Any]:
     """The ensemble's numbers and the pass/fail list of the variance-head acceptance check.
 
-    Per-member tables are left out: the criteria are judged on the ensemble, and the page shows
+    Per-member strata are left out: the criteria are judged on the ensemble, and the page shows
     only what the verdict rests on. A failed criterion is copied exactly like a passed one.
+
+    WHY two lookup numbers: the check compares the head with a lookup table by push count, and
+    that comparison was changed after the head had failed it. `nll_lookup` is the current rule
+    (each member's own table, aggregated across members like the heads); `nll_lookup_mixture_mean`
+    is the original rule (one table fitted on the ensemble mean's residuals), which is also how
+    the deployed `info_gain_learned` aggregates. Both are published so neither can hide the other.
+    The per-member NLL pair shows how each member compares with its own table.
     """
     doc = load_json(path)
     ens = doc["ensemble"]
@@ -1202,7 +1209,106 @@ def logmass_check_section(path: Path) -> dict[str, Any]:
         "c0_by_budget": ens.get("c0_by_budget"),
         "nll_head": ens.get("nll_head_same_rows"),
         "nll_lookup": ens.get("nll_lookup"),
+        "nll_lookup_mixture_mean": ens.get("nll_lookup_mixture_mean"),
+        "per_member_nll": [
+            {
+                "member": norm_path(name),
+                "nll_head": m.get("nll_head_same_rows"),
+                "nll_lookup": m.get("nll_lookup"),
+            }
+            for name, m in zip(doc.get("members") or [], doc.get("per_member") or [], strict=True)
+        ],
     }
+
+
+LOGMASS_CHECK_FIRST_COMMIT: str = "de095480b95794500f0278e4435ffec26bd1af66"
+"""Commit whose committed results.json holds the check of the FIRST variance heads (push counts
+only). Those heads are the ones the full-size runs used; they were later retrained in place
+(the old checkpoints moved to `ctx_var_v1`) and their check file was overwritten, so the only
+copy of their numbers is the site data generated from it at the time. Read through `git show`,
+never retyped."""
+
+
+def logmass_check_first_section(commit: str) -> dict[str, Any]:
+    """The `logmass_check` section of `apps/web/src/data/results.json` at `commit`, unchanged,
+    plus where it was copied from. Fails if git or the section is missing."""
+    spec = f"{commit}:apps/web/src/data/results.json"
+    text = git("show", spec)
+    if text is None:
+        raise FileNotFoundError(f"git show {spec} failed; the first variance-head check is there")
+    sec = json.loads(text).get("logmass_check")
+    if not isinstance(sec, dict):
+        raise ValueError(f"{spec} has no logmass_check section")
+    return {**sec, "copied_from": f"git:{spec}"}
+
+
+MASS_DIAGNOSIS_BEFORE: Path = REPO_ROOT / "results/active_learned/ood_mass_diagnosis.json"
+MASS_DIAGNOSIS_AFTER: Path = REPO_ROOT / "results/active_learned/ood_mass_diagnosis_skip.json"
+"""`scripts/diagnose_ood_mass.py` outputs: members without (before) and with (after) the direct
+mass-evidence path, on the same scenes and pushes."""
+
+
+def mass_diagnosis_section(before: Path, after: Path) -> dict[str, Any]:
+    """Both diagnosis files, copied whole except the wall time (not a result)."""
+
+    def one(path: Path) -> dict[str, Any]:
+        doc = load_json(path)
+        meta = {k: v for k, v in doc.get("meta", {}).items() if k != "wall_seconds"}
+        meta["members"] = [norm_path(m) for m in meta.get("members", [])]
+        return {
+            "source": rel(path),
+            "meta": meta,
+            "per_preset": doc["per_preset"],
+            "probe": doc.get("probe"),
+        }
+
+    return {"before": one(before), "after": one(after)}
+
+
+MASS_EVIDENCE_PILOT: Path = REPO_ROOT / "runs/ens_skip_pilot/g0/s11/ctx_imp/last.pt"
+"""The pilot member trained with the evidence gain started at 0 instead of 1 (same seed and data
+as member s11): what training alone does to the gain."""
+
+
+def mass_evidence_section(members: Sequence[str], pilot: Path) -> dict[str, Any]:
+    """Learned weights of the direct mass-evidence path, read from the checkpoints.
+
+    WHY from the checkpoints: the claim "the gain stayed near 1" is about these weights, and no
+    eval file records them. `gain_init` comes from the run's config.yaml next to the checkpoint.
+    Column order is `curio.models.latent_dynamics.MASS_EVIDENCE_FEATURES`.
+    """
+    import torch
+    import yaml
+
+    names = ("gain", "has_ev", "has_ref", "log1p_n")
+
+    def one(path: Path) -> dict[str, Any]:
+        ck = torch.load(path, map_location="cpu", weights_only=False)
+        w = ck["state_dict"]["evidence_head.weight"].reshape(-1).tolist()
+        if len(w) != len(names):
+            raise ValueError(f"{path}: evidence_head has {len(w)} weights, expected {len(names)}")
+        cfg = yaml.safe_load((path.parent / "config.yaml").read_text(encoding="utf-8")) or {}
+        return {
+            "checkpoint": rel(path),
+            "step": ck.get("step"),
+            "gain_init": (cfg.get("model") or {}).get("evidence_gain_init"),
+            "weights": dict(zip(names, (float(x) for x in w), strict=True)),
+        }
+
+    rows = [one(REPO_ROOT / norm_path(m)) for m in members]
+    return {
+        "features": list(names),
+        "members": rows,
+        "pilot_zero_init": one(pilot) if pilot.is_file() else None,
+    }
+
+
+EVIDENCE_LEARNED_RUNS: tuple[str, ...] = (
+    "results/active_learned/run7_smoke_train",
+    "results/active_learned/run7_smoke_ood_mass",
+)
+"""Small runs (60 scenes x 2 seeds) of the learned loop with the members that have the direct
+mass-evidence path: the training range and heavier objects."""
 
 
 def fit_engine_section(paths: Sequence[Path]) -> dict[str, Any]:
@@ -1236,7 +1342,18 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
         "active_learned_ood": active_ood_section(args.active_learned_ood, "learned_ensemble"),
         "active_learned_full": active_full_section(args.active_learned_full, "learned_ensemble"),
         "logmass_check": logmass_check_section(args.logmass_check),
+        "logmass_check_first": logmass_check_first_section(args.logmass_check_first_commit),
+        "mass_diagnosis": mass_diagnosis_section(
+            args.mass_diagnosis_before, args.mass_diagnosis_after
+        ),
+        "logmass_check_new": logmass_check_section(args.logmass_check_new),
+        "active_learned_evidence": active_full_section(
+            args.active_learned_evidence, "learned_ensemble"
+        ),
     }
+    sections["mass_evidence"] = mass_evidence_section(
+        sections["mass_diagnosis"]["after"]["meta"]["members"], args.mass_evidence_pilot
+    )
     omitted: dict[str, str] = {}
     if args.fit_engine_json:
         sections["fit_engine"] = fit_engine_section(args.fit_engine_json)
@@ -1272,9 +1389,20 @@ def export_results(web: Path, args: argparse.Namespace) -> dict[str, int]:
                 "source": [r["source"] for r in v["runs"]],
                 "runs": [{"n_scenes": r["n_scenes"], "seed": r["seed"]} for r in v["runs"]],
             }
-        if sec == "logmass_check":
+        if sec in ("logmass_check", "logmass_check_new"):
             return {"source": [v["source"]], "n_scenes": v["n_scenes"], "split": v["split"]}
-        if sec in ("active_learned_ood", "active_learned_full"):
+        if sec == "logmass_check_first":
+            return {"source": [v["copied_from"]], "n_scenes": v["n_scenes"], "split": v["split"]}
+        if sec == "mass_diagnosis":
+            return {
+                "source": [v["before"]["source"], v["after"]["source"]],
+                "n_scenes_per_preset": v["after"]["meta"].get("scenes_per_preset"),
+                "seed": v["after"]["meta"].get("seed"),
+            }
+        if sec == "mass_evidence":
+            rows = v["members"] + ([v["pilot_zero_init"]] if v["pilot_zero_init"] else [])
+            return {"source": [r["checkpoint"] for r in rows]}
+        if sec in ("active_learned_ood", "active_learned_full", "active_learned_evidence"):
             runs = [counts_active(r) for r in v["runs"].values()]
             return {
                 "source": [s for r in runs for s in r["source"]],
@@ -1364,6 +1492,28 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="scripts/check_logmass_var.py --json output (the variance head's acceptance check)",
     )
     p.add_argument(
+        "--logmass-check-first-commit",
+        default=LOGMASS_CHECK_FIRST_COMMIT,
+        help="commit whose results.json holds the check of the first variance heads",
+    )
+    p.add_argument(
+        "--logmass-check-new",
+        type=Path,
+        default=REPO_ROOT / "results/active_learned/logmass_check_skip.json",
+        help="check_logmass_var.py --json output for the members with the mass-evidence path",
+    )
+    p.add_argument("--mass-diagnosis-before", type=Path, default=MASS_DIAGNOSIS_BEFORE)
+    p.add_argument("--mass-diagnosis-after", type=Path, default=MASS_DIAGNOSIS_AFTER)
+    p.add_argument("--mass-evidence-pilot", type=Path, default=MASS_EVIDENCE_PILOT)
+    p.add_argument(
+        "--active-learned-evidence",
+        type=Path,
+        action="append",
+        default=None,
+        help="learned active-loop run with the mass-evidence members, one per preset including "
+        "train (repeatable; default: " + ", ".join(EVIDENCE_LEARNED_RUNS) + ")",
+    )
+    p.add_argument(
         "--fit-engine-json",
         type=Path,
         action="append",
@@ -1385,6 +1535,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.active_learned_ood = [REPO_ROOT / d for d in OOD_LEARNED_RUNS]
     if args.active_learned_full is None:
         args.active_learned_full = [REPO_ROOT / d for d in FULL_LEARNED_RUNS]
+    if args.active_learned_evidence is None:
+        args.active_learned_evidence = [REPO_ROOT / d for d in EVIDENCE_LEARNED_RUNS]
     return args
 
 

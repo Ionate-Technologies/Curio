@@ -25,8 +25,20 @@ built on the ensemble's learned log-mass variance instead of a hand-given prior 
 prior versions to within a fraction of a percentage point after ten experiments, and that variance failed one of its
 acceptance criteria: it is no better than a lookup table indexed by push count. So choosing
 experiments beats random choice; learned curiosity beats a simple rule only slightly and not
-everywhere (see "Milestone 5: active-loop results"). The ensemble was trained once. The website
-(`apps/web`) is built; the Milestone 6 write-up is not started.
+everywhere (see "Milestone 5: active-loop results"). The ensemble was trained once.
+
+The heavier-object failure was then traced to the mass readout: the pushes carry the answer (a
+hand formula gets every mass right up to rounding), but the readout could only reproduce
+training-range masses. New members whose readout is handed that measurement directly (its weight
+started at the physical value 1, so the relation is given, not learned) cut the mass error on
+heavier objects after ten heuristic pushes from 38.7% to 1.4%. In a small run with them (60 scenes
+x 2 seeds per preset), every strategy that pushes each object once ties on mass from budget 4 on,
+so mass is too easy a target to show what choosing experiments is worth; the open question moves
+to friction, elasticity and prediction (see "Heavier-mass diagnosis and the direct mass-evidence
+path"). The website (`apps/web`) is built.
+
+**Technical report:** [docs/v1_report.md](docs/v1_report.md) gathers the v1 setup, model,
+evaluation protocol, results, failed checks and limits in one place.
 
 ## Quickstart
 
@@ -431,13 +443,74 @@ heuristic, and each learned-variance score with its prior version, from `rows.js
   budget is `info_gain_learned` worse than `info_gain` on `ood_mass` after one experiment, and
   it stays worse there at every budget). They push a least-pushed object even
   more often than the prior versions (`least_pushed_share` in `summary.txt`).
-- The variance-head check (`logmass_check.json`, `accepted: false`) passes its calibration
-  criteria for never-pushed and pushed objects (pushed objects' 90% ranges are somewhat too
-  wide) but fails "val NLL <= count-lookup NLL + 0.02": the head is no better than a table
-  indexed by push count.
+- The variance-head check of the heads these runs used (`accepted: false`) passes its
+  calibration criteria for never-pushed and pushed objects (pushed objects' 90% ranges are
+  somewhat too wide) but fails "val NLL <= count-lookup NLL + 0.02" (head -0.789 against
+  -0.840): the head is no better than a table indexed by push count. Those heads were later
+  retrained in place with observed proximity features (the old checkpoints are in
+  `runs/ens_ind/s*/ctx_var_v1`), and `logmass_check.json` was overwritten by the retrained heads'
+  check. The first check's numbers survive only in the site data committed at `de09548`; the
+  exporter copies them from there (`logmass_check_first` in results.json).
+- The retrained heads pass all 11 criteria, but only because the lookup comparison was revised
+  after the first heads failed it: each member's own table now goes through the same ensemble
+  rule as the heads (head -0.831 against -0.8125). Under the original rule, one table fitted on
+  the ensemble mean's residuals, the table still wins (-0.889). Per member, every retrained head
+  beats its own table by 0.005 to 0.031. The deployed `info_gain_learned` aggregates the heads the
+  way the original rule scores them, so a push-count table still beats the uncertainty as the
+  strategy uses it. No active-loop run uses the retrained heads.
 - The ensemble was trained once, on the train preset only; seeds vary scenes and loop choices,
   not the models. In every preset, pushing each object once is still close to the best plan, so
   these runs do not test a setting where learned curiosity would have to beat it.
+
+### Heavier-mass diagnosis and the direct mass-evidence path (`results/active_learned/run7_*`)
+
+`scripts/diagnose_ood_mass.py` runs the heuristic for 10 pushes on 120 scenes per preset (train,
+`ood_mass`, and a sweep over masses 0.3 to 6) and compares the ensemble's mass with a hand formula
+on the same pushes: the velocity change along the push divided by the impulse, which is 1/m. With
+the run5 members, on `ood_mass` (masses 3 to 5, training 0.5 to 2) the estimates stay between
+about 2.0 and 2.65 (mass error 38.7%, log-log slope 0.16) while the formula is off by about 1e-8.
+The readout saturates: the evidence reaches it only through bounded layers.
+
+The fix (`LatentDynamics(mass_evidence=True)`, `--mass-evidence` in
+`scripts/train_ensemble_member.py`) appends four parameter-free columns to z (log of the pooled
+formula value, has-evidence, has-reference, log1p of the push count), computed from frame-0
+velocities, the actions and the object mask only, and adds a linear map of them to the mass
+readout. Its gain was started at 1, the physics relation, and ended at 0.993 to 1.001 in the five
+members; a trial started at 0 ended at 0.27 (`runs/ens_skip_pilot/g0`). So the unit slope is
+given, not discovered, and training makes the readout slightly worse than the formula on pushed
+objects (formula about 1e-8, trained readout 1.35% on train and 1.44% on `ood_mass`). The
+encoder's z alone no longer carries mass (linear probe R^2 0.99 before, 0.18 after).
+
+```bash
+# Members (stages 1-2 copied from runs/ens_ind; stages 3-4 retrained)
+for s in 11 12 13 14 15; do
+  uv run python scripts/train_ensemble_member.py --seed $s --out runs/ens_skip/s$s --threads 4 --mass-evidence
+done
+M=runs/ens_skip/s11/ctx_var/last.pt,runs/ens_skip/s12/ctx_var/last.pt,runs/ens_skip/s13/ctx_var/last.pt,runs/ens_skip/s14/ctx_var/last.pt,runs/ens_skip/s15/ctx_var/last.pt
+uv run python scripts/diagnose_ood_mass.py --members $M --scenes 120 --workers 18 --out results/active_learned/ood_mass_diagnosis_skip.json
+uv run python scripts/check_logmass_var.py --members $M --json results/active_learned/logmass_check_skip.json
+for p in train ood_mass; do
+  uv run python scripts/run_active_learned.py --members $M --preset $p --scenes 60 --seeds 0,1 --budget 10     --strategies random,heuristic,info_gain,info_gain_learned --workers 9 --out results/active_learned/run7_smoke_$p --json
+done
+```
+
+What they show (before -> after, same scenes and pushes):
+
+- `ood_mass`: mass error 38.7% -> 1.4%, log-log slope 0.16 -> 1.01, held-out error 4.43 -> 0.28 px
+  at 10 frames and 23.7 -> 12.6 px at 50 frames (12.6 px is also what the model gets with the
+  true masses). Train preset: mass error 3.3% -> 1.35%.
+- Small active-loop runs (120 units per preset): from budget 4 on, heuristic, `info_gain` and
+  `info_gain_learned` are within 0.2 percentage points of each other on mass error and tie
+  on held-out error; random reaches 2.3% at budget 10. The only differences are in the first
+  pushes (`info_gain_learned` predicts held-out pushes better than the heuristic in the first two or
+  three budgets on the train preset). With the readout fixed, mass is settled by one push per object.
+- The variance-head check on these members fails 3 of 11: pushed std/RMSE 0.56, NLL against the
+  lookup (-1.66 against -2.47; -2.85 under the original rule; every member loses to its own table
+  by 0.5 to 1.0), and the no-context std/RMSE 1.27. After a push with a reference the real error
+  in log mass is about 0.00055 while the head cannot go below its floor (std 0.01).
+- Limits: small runs, two presets, four strategies; the members were trained once. When
+  `info_gain_learned` imagines a push, the imagined frame 0 contains the imagining member's
+  predicted mass, which every member then reads almost exactly through the new path.
 
 ## Repository map
 

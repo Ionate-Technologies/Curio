@@ -49,14 +49,20 @@ const path = TOUR.slice(1);
             <li>
               Letting the model judge its own uncertainty, instead of handing it the range of masses, changed
               almost nothing, and a check showed that uncertainty is no better than counting how often each
-              object was pushed.
+              object was pushed. A retrained version passes that check only under a revised way of comparing.
             </li>
             <li>
               The first version of those learned choices did worse than random. The cause was found; the
               corrected version works by being given the range that masses are drawn from, not by
               something it learned.
             </li>
-            <li>On objects heavier than any it trained on, Curio's mass estimates stay far off whatever it chooses.</li>
+            <li>
+              On objects heavier than any it trained on, Curio's mass estimates used to stay far off whatever it
+              chose. The cause was the step that turns its measurements into a mass. With that step fixed (so far
+              only in a small run), one push per object settles mass, for heavier objects too, and every strategy
+              that pushes each object once ties. Mass has turned out to be too easy a target to show what choosing
+              experiments is worth; the next tests need friction, bounciness or prediction.
+            </li>
           </ul>
         </div>
       </div>
@@ -111,16 +117,18 @@ const path = TOUR.slice(1);
         <li><strong>Done.</strong> A learned model that predicts motion better than those simple methods.</li>
         <li>
           <strong>Done.</strong> The model can work out an object's mass from experiments it has seen, for
-          objects that were pushed and masses like those it trained on.
+          objects that were pushed. A fixed mass readout, tried in a small run, extends this to masses heavier
+          than any it trained on.
         </li>
         <li>
           <strong>Partly done.</strong> Run at the planned size. Choosing experiments beats random choice;
           it beats the simple rule "push each object once" only by a small margin, and not on every kind of
-          scene.
+          scene. With the fixed mass readout, mass is settled by one push per object, so the next tests need
+          properties one push does not settle.
         </li>
         <li>
-          <strong>Not started</strong>, apart from this website: the write-up and the release of the trained
-          models and data.
+          <strong>Partly done.</strong> This website and a first technical report (in the repository, under
+          <code>docs/</code>) are written; the trained models and data are not released yet.
         </li>
       </ol>
       <p>
