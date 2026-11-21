@@ -100,7 +100,8 @@ class LatentBelief:
     """Belief of `LatentEnsembleEngine` about one scene."""
 
     z: np.ndarray
-    """[K, MAX_OBJ, z_dim] each member's z (0 on padded slots)."""
+    """[K, MAX_OBJ, belief_dim] each member's z (0 on padded slots; with `mass_evidence`
+    members the pooled mass evidence columns follow the encoder's z_dim)."""
     mass: np.ndarray
     """[K, MAX_OBJ] each member's believed mass (NaN on padded slots)."""
     mask: np.ndarray
@@ -173,6 +174,14 @@ class LatentEnsembleEngine:
             raise ValueError(
                 f"members mix checkpoints with and without a log-mass variance head ({heads}); "
                 "train stage 4 for every member or use none"
+            )
+        dims = {int(m.belief_dim) for m in members}
+        if len(dims) > 1:
+            # Beliefs stack every member's z; members with and without the mass-evidence
+            # columns (`LatentDynamics.mass_evidence`) cannot share one.
+            raise ValueError(
+                f"members mix z widths {sorted(dims)} (with and without mass_evidence); "
+                "use members of one kind"
             )
         self.members = list(members)
         self.has_logmass_var = all(heads)

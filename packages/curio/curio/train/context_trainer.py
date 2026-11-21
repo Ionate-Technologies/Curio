@@ -762,7 +762,7 @@ def train_context(
             if ccfg.var_only:
                 loss = torch.zeros(())
             else:
-                loss = multistep_loss(model.dynamics, wb, delta_std, k_roll, z)
+                loss = multistep_loss(model.dynamics, wb, delta_std, k_roll, model.latent(z))
             if ccfg.impulse_weight > 0.0 and not ccfg.var_only:
                 l_imp = impulse_loss(
                     model, cb.tgt_pre, wb.action, cb.tgt_v0, z, wb.mask, cb.imp_valid

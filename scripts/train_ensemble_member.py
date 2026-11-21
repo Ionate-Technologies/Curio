@@ -19,6 +19,13 @@ finishes and is skipped on a re-run, so stage 4 can be added to members trained 
 existed. The member to use is `<out>/ctx_var/last.pt` (`<out>/ctx_imp/last.pt` with
 `--var-steps 0`, which skips stage 4). Stage 4 freezes everything but the new head, so the old
 strategies give identical numbers on either checkpoint; only the `*_learned` strategies need it.
+
+`--mass-evidence` trains stages 3-4 with `LatentDynamics(mass_evidence=True)`, the readout that
+extrapolates past the train mass range (see `curio.models.latent_dynamics`). Stages 1-2 never
+read it, so runs/ens_skip/sXX/{graph,ctx} are copies of runs/ens_ind/sXX and only 3-4 rerun:
+
+    uv run python scripts/train_ensemble_member.py --seed 11 --out runs/ens_skip/s11 \
+        --mass-evidence
 """
 
 from __future__ import annotations
@@ -48,10 +55,32 @@ def main() -> int:
     p.add_argument(
         "--var-steps", type=int, default=3000, help="stage 4 (log-mass variance head); 0 skips"
     )
+    p.add_argument(
+        "--mass-evidence",
+        action="store_true",
+        help="stages 3-4 with LatentDynamics(mass_evidence=True) (runs/ens_skip); stages 1-2 "
+        "do not read it, so their checkpoints may be copied from a member without it",
+    )
+    p.add_argument(
+        "--evidence-gain-init",
+        type=float,
+        default=1.0,
+        help="initial gain of the mass-evidence path on log r_bar (with --mass-evidence). 1 is "
+        "the unit slope of the evidence's definition; from 0 the head on z took most of the "
+        "in-range job and the gain ended at 0.27 (pilot on seed 11, runs/ens_skip_pilot/g0)",
+    )
     a = p.parse_args()
 
     common = ["--seed", str(a.seed), "--max-minutes", NO_TIME_CAP]
     threads = ["--set", f"train.num_threads={a.threads}"]
+    evidence: list[str] = []
+    if a.mass_evidence:
+        evidence = [
+            "--set",
+            "model.mass_evidence=true",
+            "--set",
+            f"model.evidence_gain_init={a.evidence_gain_init}",
+        ]
     graph, ctx, imp, var = a.out / "graph", a.out / "ctx", a.out / "ctx_imp", a.out / "ctx_var"
 
     def stage(script: str, config: str, out: Path, steps: int, extra: list[str]) -> None:
@@ -80,7 +109,7 @@ def main() -> int:
         "configs/context_impulse.yaml",
         imp,
         a.imp_steps,
-        ["--set", f"context.warm_start={(ctx / 'best.pt').as_posix()}"],
+        ["--set", f"context.warm_start={(ctx / 'best.pt').as_posix()}"] + evidence,
     )
     if a.var_steps > 0:
         stage(
@@ -88,7 +117,7 @@ def main() -> int:
             "configs/context_var.yaml",
             var,
             a.var_steps,
-            ["--set", f"context.warm_start={(imp / 'last.pt').as_posix()}"],
+            ["--set", f"context.warm_start={(imp / 'last.pt').as_posix()}"] + evidence,
         )
     return 0
 

@@ -157,7 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     probe_raw = load_multi_split(args.data, args.probe_split)
     probe_data = MultiTensors.from_multi(probe_raw)
     probe_hidden, probe_mask = probe_raw["hidden"], probe_raw["mask"]
-    z_probe = {b: infer_z_budget(model, probe_data, b).numpy() for b in args.budgets}
+    # The probe reads the encoder's z only (`latent`): with mass_evidence the belief also holds
+    # the pooled log evidence, and a probe on that would test the formula, not what z learned.
+    z_probe = {b: model.latent(infer_z_budget(model, probe_data, b)).numpy() for b in args.budgets}
     old = json.loads(args.compare.read_text(encoding="utf-8")) if args.compare else None
 
     results: dict[str, Any] = {
@@ -199,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
                     z_probe[b],
                     probe_hidden,
                     probe_mask,
-                    z.numpy(),
+                    model.latent(z).numpy(),
                     hidden,
                     mask,
                     groups_test=pushed.astype(int),

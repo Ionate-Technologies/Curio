@@ -117,8 +117,7 @@ def raw_log_inv_mass(
     out = []
     for mem, zk in zip(engine.members, z, strict=True):
         zt = torch.as_tensor(zk, dtype=torch.float32)[None]
-        x = torch.cat([zt, obs[..., 6:7], obs[..., 7:8] / 30.0], dim=-1)
-        out.append(mem.inv_mass_head(x).squeeze(-1)[0].double().numpy())
+        out.append(mem.log_inv_mass_raw(zt, obs)[0].double().numpy())
     return np.stack(out)
 
 
@@ -237,7 +236,9 @@ def run_unit(job: tuple[str, int, int, int, int]) -> dict[str, Any]:
                 "direct_mass": float(1.0 / inv_direct[i]) if counts[i] > 0 else float("nan"),
                 "shape": float(view["pre_obs"][i, 6]),
                 "size": float(view["pre_obs"][i, 7]),
-                "z": belief.z[:, i].tolist(),
+                # The encoder's z only: with mass_evidence the belief also carries the pooled
+                # log evidence, and a probe on that would test the formula, not z.
+                "z": belief.z[:, i, : engine.members[0].z_dim].tolist(),
             }
         )
     held = heldout_errors(engine, belief, view, heldout, inv_direct)
@@ -285,6 +286,29 @@ def _bin_table(objs: list[dict[str, Any]]) -> list[dict[str, float]]:
                 "learned_mass_mean": float(np.exp(lmu).mean()),
                 "learned_logm_std_mean": float(lsd.mean()),
                 "learned_cov90": float(inside.mean()),
+            }
+        )
+    return rows
+
+
+def _push_table(objs: list[dict[str, Any]]) -> list[dict[str, float]]:
+    """Model relative mass error by how often the object was pushed (0, 1, 2, 3+). WHY: if a
+    push pins a mass down, the loop's remaining error sits on objects it did not push, which is
+    what keeps the choice of experiment a real question."""
+    rows = []
+    n = np.array([o["n_pushes"] for o in objs])
+    for lo, hi, tag in ((0, 0, "0"), (1, 1, "1"), (2, 2, "2"), (3, 10**6, "3+")):
+        sel = [o for o, k in zip(objs, n, strict=True) if lo <= k <= hi]
+        if not sel:
+            continue
+        tm = np.array([o["true_mass"] for o in sel])
+        mm = np.array([o["model_mass"] for o in sel])
+        rows.append(
+            {
+                "n_pushes": tag,
+                "n": len(sel),
+                "model_rel_err": float(np.mean(np.abs(mm - tm) / tm)),
+                "learned_logm_std_mean": float(np.mean([o["learned_logm_std"] for o in sel])),
             }
         )
     return rows
@@ -405,6 +429,7 @@ def summarise(units: list[dict[str, Any]], k: int) -> dict[str, Any]:
             "model_mass_range": [float(mm.min()), float(mm.max())],
             "true_mass_range": [float(tm.min()), float(tm.max())],
             "bins": _bin_table(objs),
+            "by_pushes": _push_table(objs),
             "heldout_final_round": heldout_report(pu),
         }
     report["probe"] = probe_report(by, k)

@@ -70,10 +70,10 @@ def main(argv: list[str] | None = None) -> int:
         ckpt = torch.load(ccfg.warm_start, map_location="cpu", weights_only=True)
         if str(ckpt.get("model_class", "")).endswith("LatentDynamics"):
             # Continue a Milestone 4 run: encoder + dynamics loaded whole; only a new impulse
-            # head (zero init: mass 1 for every object) or a new log-mass variance head (zero
-            # last layer) may be missing.
+            # head (zero init: mass 1 for every object), a new log-mass variance head (zero
+            # last layer) or a new mass-evidence path (`evidence_head`) may be missing.
             res = model.load_state_dict(ckpt["state_dict"], strict=False)
-            new_heads = ("inv_mass_head.", "logmass_var_net.")
+            new_heads = ("inv_mass_head.", "logmass_var_net.", "evidence_head.")
             bad = [k for k in res.missing_keys if not k.startswith(new_heads)]
             if bad or res.unexpected_keys:
                 sys.exit(f"warm start mismatch: missing {bad}, unexpected {res.unexpected_keys}")
